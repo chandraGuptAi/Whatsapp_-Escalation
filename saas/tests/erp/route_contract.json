@@ -216,6 +216,14 @@
     "/api/escalation/groups/{group_id}/cluster"
   ],
   [
+    "DELETE",
+    "/api/escalation/groups/{group_id}/cluster"
+  ],
+  [
+    "POST",
+    "/api/escalation/clusters/{cluster_id}/groups"
+  ],
+  [
     "POST",
     "/api/escalation/groups/{group_id}/name"
   ],

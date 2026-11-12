@@ -62,6 +62,13 @@ class Clusters:
         if not previous or previous[0]['cluster_id'] != cluster_id or previous[0]['group_name'] != name:
             self.db.events.changed()
 
+    def unassign(self, group_id: str) -> bool:
+        """Remove a group from its cluster. Works for inactive groups and inactive clusters too."""
+        removed = self.db.write("DELETE FROM group_clusters WHERE group_id=?", (group_id,))
+        if removed:
+            self.db.events.changed()
+        return bool(removed)
+
     def map(self) -> dict:
         return {
             r["group_id"]: r["cluster_id"]

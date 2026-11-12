@@ -18,6 +18,6 @@ def test_all_original_erp_routes_are_preserved(tmp_path):
               for method in operations if method in {"get", "post", "put", "patch", "delete"}}
     try:
         assert expected <= actual
-        assert len(expected) == 76
+        assert len(expected) == 78
     finally:
         module.state.runtimes.close()

@@ -93,7 +93,22 @@ def test_names_pause_clusters_and_dates(client):
     assert client.patch("/clusters/all/status", json={"status": "inactive"}).status_code == 400
     assert client.post("/groups/test@g.us/cluster", json={"clusterId": "north"}).status_code == 200
     assert client.get("/group-cluster-map").json()["map"] == {"test@g.us": "north"}
+    assert client.get("/groups").json()["groups"][0]["cluster_id"] == "north"
     client.patch("/groups/test@g.us/status", json={"status": "inactive"})
+    # An inactive group still shows its cluster and can be removed from it.
+    group = client.get("/groups").json()["groups"][0]
+    assert not group["is_active"] and group["cluster_id"] == "north"
+    assert client.delete("/groups/test@g.us/cluster").json() == {"ok": True, "removed": True}
+    assert client.get("/group-cluster-map").json()["map"] == {}
+    assert client.get("/groups").json()["groups"][0]["cluster_id"] is None
+    assert client.delete("/groups/test@g.us/cluster").json()["removed"] is False
+    assert client.delete("/groups/missing@g.us/cluster").status_code == 404
+    # Clusters page: add groups to a cluster in one call.
+    assert client.post("/clusters/north/groups", json={"groupIds": ["missing@g.us"]}).status_code == 404
+    assert client.post("/clusters/all/groups", json={"groupIds": ["test@g.us"]}).status_code == 400
+    added = client.post("/clusters/north/groups", json={"groupIds": ["test@g.us", "test@g.us"]})
+    assert added.json() == {"ok": True, "added": 1}
+    assert [g["group_id"] for g in client.get("/clusters/north/groups").json()["groups"]] == ["test@g.us"]
     body = message()
     body["wa_id"] = "wa-2"
     assert ingest(client, body).json()["inserted"] is False

@@ -15,13 +15,14 @@ class Groups:
         start = midnight(day(time.time()))
         rows = self.db.read(
             """SELECT g.group_id,
-            COALESCE(o.name,l.name,g.group_name,g.group_id) AS group_name,g.is_active,
+            COALESCE(o.name,l.name,g.group_name,g.group_id) AS group_name,g.is_active,c.cluster_id,
             COUNT(m.id) AS total_messages, COALESCE(SUM(CASE WHEN m.timestamp>=? THEN 1 ELSE 0 END),0) AS today_messages,
             MAX(m.timestamp) AS last_message_ts, COALESCE(MAX(m.id),0) AS last_message_id
             FROM whatsapp_groups g LEFT JOIN messages m ON m.group_id=g.group_id
             LEFT JOIN group_name_overrides o ON o.group_id=g.group_id
             LEFT JOIN group_names_learned l ON l.group_id=g.group_id
-            """ + ("WHERE g.group_id=? " if group_id else "") + """GROUP BY g.group_id,g.group_name,g.is_active,o.name,l.name
+            LEFT JOIN group_clusters c ON c.group_id=g.group_id
+            """ + ("WHERE g.group_id=? " if group_id else "") + """GROUP BY g.group_id,g.group_name,g.is_active,c.cluster_id,o.name,l.name
             ORDER BY last_message_ts DESC,g.group_id""",
             (start, group_id) if group_id else (start,),
         )

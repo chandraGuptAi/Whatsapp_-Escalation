@@ -27,6 +27,10 @@ class Assignment(Input):
     groupName: str | None = Field(default=None, max_length=120)
 
 
+class GroupIds(Input):
+    groupIds: list[str] = Field(min_length=1, max_length=500)
+
+
 class Policy(Input):
     days: int = Field(ge=1, le=3650)
     enabled: bool

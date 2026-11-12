@@ -44,6 +44,13 @@ def assign(group_id: str, body: Assignment, r=Depends(runtime)) -> dict:
     return {"ok": True}
 
 
+@router.delete("/groups/{group_id}/cluster")
+def unassign(group_id: str, r=Depends(runtime)) -> dict:
+    """Remove the group from its cluster; allowed whether the group is active or inactive."""
+    r.groups.get(group_id)
+    return {"ok": True, "removed": r.clusters.unassign(group_id)}
+
+
 @router.delete("/groups/{group_id}")
 def delete(group_id: str, r=Depends(runtime)) -> dict:
     return r.groups.delete(group_id)
