@@ -2,6 +2,47 @@
 
 Multi-tenant rebuild of the escalation service. Database: `whatsapp_escalation`, schema `app`.
 
+## Existing ERP deployment
+
+All application source now lives in this directory. The original ERP endpoints, request bodies,
+responses, job cancellation, saved reports, exports, scheduler, and native WhatsApp lifecycle
+are preserved under `/api/escalation/...`.
+
+```powershell
+python -m venv .venv
+.venv\Scripts\python -m pip install -e ".[dev,whatsapp]"
+# For a new ERP installation only; existing repository .env is also supported:
+Copy-Item .env.erp.example .env
+.venv\Scripts\python -m app.serve 8201
+```
+
+The ERP service factory is `app.main:build_app`. It keeps the existing
+`ESCALATION_SERVICE_TOKEN`, `X-User-Id`, and optional ingestion-secret checks. Run one API worker:
+it owns the ERP scheduler and WhatsApp child process. Root `compose.yaml` and
+`compose.server.yaml` build `deploy/erp.Dockerfile` from this directory.
+
+The tenant platform uses `app.main:create_app` and `/v1/...`, with its own bearer authentication,
+database configuration and separate workers. Start it locally using `python -m app.serve --saas 8000`.
+The two factories share engines and helpers, but **the ERP compatibility store remains in the
+existing `escalation_analyst` schema**. Moving files does not convert existing data to tenant tables.
+Do not expose the ERP compatibility service as a multi-tenant API or run both ingestion systems
+against the same WhatsApp account.
+
+Source ownership:
+
+- `app/modules/*/erp_*.py`: existing ERP routes, grouped by feature.
+- `app/erp/`: composition and private-service authentication boundary.
+- `app/core/erp/`: existing storage, runtime, configuration, scheduler and WhatsApp lifecycle.
+- `app/core/analysis/`: shared report analysis, metrics, evidence and authoritative directory validation.
+- `app/core/ai/`: AI providers, including ERP report/media adapters.
+- `app/modules/performance/engine/` and `app/shared/logistics/`: canonical deterministic engines.
+- `app/shared/exports/`: document, spreadsheet and PDF exports.
+- `tests/erp/`: original regression suite and the original ERP route snapshot.
+- `scripts/`, `integration/`, `migrations/erp/`: relocated tools, host gateway and ERP schema migrations.
+
+For the ERP operational details see [ERP deployment](docs/ERP_DEPLOYMENT.md).
+For Redis-backed realtime updates, ticket authentication, rollout and tests see [SSE setup](docs/SSE.md).
+
 ## Layout
 
 ```text
@@ -26,7 +67,8 @@ tests/                 contract tests + tenant isolation tests (real PostgreSQL)
 
 ## Rules
 
-- Routes get a database connection only through `tenant_conn`; there is no other way to query tenant data.
+- Tenant platform routes get a database connection only through `tenant_conn`. ERP compatibility
+  routes use the existing private single-deployment store in `core/erp`; they do not query tenant tables.
 - A module never imports another module. Shared needs go into `app/core`.
 - Only `app/core/ai` calls an AI provider. Bump a module's `PROMPT_VERSION` whenever its prompt changes.
 - Add a module: create `app/modules/<key>/` with `MODULE = Module(key="<key>", ...)` and insert a row into
@@ -124,7 +166,7 @@ Monthly (or on deploy): `SELECT app.ensure_message_partitions(now()::date, 3);` 
 ```bash
 pip install -e ".[dev]"   # or install the dependencies listed in pyproject.toml
 cp .env.example .env      # fill DATABASE_URL (app_user), JWT_SECRET, API_KEY_PEPPER, DATA_ENCRYPTION_KEY
-python -m app.serve 8000          # local, works on Windows; Docker uses the uvicorn CLI
+python -m app.serve --saas 8000   # tenant platform; omit --saas for existing ERP endpoints
 python -m workers.report_worker
 python -m workers.scheduler
 ```
@@ -160,9 +202,37 @@ API (scope `whatsapp:manage`, owners/admins): `POST /v1/groups/sessions` adds a 
 `GET /v1/groups/sessions/{id}` shows status and the QR while pairing, `POST .../reconnect`
 restarts it. The worker notices changes within 5 seconds.
 
-## Not ported yet
+## Tenant-platform rollout remaining
 
 - WhatsApp: sending reports to WhatsApp, the `!analyse` group command, renaming senders saved
   before their contact was known (`rename_authors`), logging a number out from the module.
-- `performance` and `logistics` engines: their jobs fail with a clear "not ported" message.
-- Exports (`app/shared/exports`) and a storage adapter for media files.
+- Existing ERP exports are ported into `app/shared/exports`; tenant-platform download routes
+  and a persistent storage adapter for media files still need integration.
+
+Performance and logistics tenant jobs now use the ported engines and save report snapshots.
+Quick tenant jobs accept the full prompt, file, group and previous-report inputs. Existing ERP
+routes keep their original behavior and use the same canonical engines and exports.
+
+
+## Multi-user ERP WhatsApp workspaces
+
+Every ERP user links their own WhatsApp and receives a private PostgreSQL schema
+`esc_u_<sha256(user_id)[:24]>`, session file and Redis event scope. Messages, reports,
+exports, presets, schedules, AI cache and uploaded master directory are private. No admin
+view is provided; each user uploads their own master directory. SQLite tests use private files.
+
+- **Production:** set `ESCALATION_IDENTITY_MODE=signed` and configure the realtime RS256
+  verification key/issuer/audience/tenant. All ERP business routes use the signed `sub` and
+  ignore `X-User-Id`. The default `header` mode is for development/tests and allows spoofing.
+- **Existing data:** set `ESCALATION_LEGACY_OWNER_ID` to its intended ERP owner. This keeps
+  that user's original schema/session without migration. Unset hides legacy data from everyone.
+- **Unlink WhatsApp:** logs out/removes the session, keeps messages/reports.
+- **Delete my data:** typed DELETE confirmation permanently removes the private workspace;
+  legacy owner deletion is refused.
+- Run one ERP worker. Registered sessions reconnect on restart with `WHATSAPP_AUTOSTART=true`;
+  first-time users explicitly click Link your WhatsApp. Provider concurrency is shared across
+  the API's user runtimes. No other ERP module or `/v1` platform routing changes.
+
+See [ERP module multi-user configuration](docs/ERP_MODULE.md#multi-user) and
+[changed files and verification](docs/MULTI_USER_CHANGES.md). Configure the environment
+before restarting the updated backend; no existing `.env` or production deployment was changed.

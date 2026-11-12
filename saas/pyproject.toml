@@ -19,6 +19,7 @@ dependencies = [
     "openai>=1.40",
     "openpyxl>=3.1,<4",
     "reportlab>=4.2",
+    "filelock>=3.16,<4",
 ]
 
 [project.optional-dependencies]
@@ -28,3 +29,13 @@ dev = ["pytest>=8"]
 [tool.pytest.ini_options]
 testpaths = ["tests", "app/modules"]
 pythonpath = ["."]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["app*", "workers*", "scripts*", "integration*"]
+
+[tool.setuptools.package-data]
+"*" = ["*.md", "*.json", "prompts/*.md"]

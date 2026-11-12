@@ -28,7 +28,7 @@ def conversations(result: dict, mappings: dict) -> list[dict]:
                 and m["timestamp"] >= first["timestamp"]
                 and (m.get("author") or m.get("author_name"))
                 and (m.get("author") or m.get("author_name")) != opener
-                and not member(mappings, last["groupId"], m.get("author")).get("sellerId")
+                and not member(mappings, last["groupId"], m).get("sellerId")
             ),
             None,
         )
@@ -110,7 +110,7 @@ def timeline(result: dict, request: dict, group_id: str, awb: str) -> dict | Non
         return None
     events = []
     for m in row["messages"]:
-        who = member(request["mappings"], group_id, m.get("author"))
+        who = member(request["mappings"], group_id, m)
         role = "KAM" if who.get("employeeId") else "Seller" if who.get("sellerId") else "Unmapped"
         marks = []
         for key, label in [

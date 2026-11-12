@@ -17,9 +17,19 @@ from .core.errors import install_error_handlers
 from .core.jobs import routes as job_routes
 from .core.modules import discover, mount
 from .core.observability import RequestIdMiddleware, configure_logging
-from .core.reports import presets as preset_routes
-from .core.reports import routes as report_routes
+from .core.reports import presets as preset_routes, routes as report_routes
 from .core.services import build_services
+
+
+def build_app(settings=None, *, service_token=None) -> FastAPI:
+    """ERP-compatible service, using the same implementation as the feature modules.
+
+    Keep this factory for the existing gateway and single-owner WhatsApp deployment.
+    The independent create_app factory serves the tenant-aware /v1 platform.
+    """
+    from .erp.entrypoint import build_app as build_erp_app
+
+    return build_erp_app(settings, service_token=service_token)
 
 
 def create_app(settings: Settings | None = None, *, http_client: httpx.AsyncClient | None = None) -> FastAPI:

@@ -1,12 +1,24 @@
 services:
   whatsapp:
-    build: .
+    build:
+      context: ./saas
+      dockerfile: deploy/erp.Dockerfile
     restart: unless-stopped
     env_file: .env
+    environment:
+      ESCALATION_EVENTS_REDIS_URL: redis://events-redis:6379/0
+    depends_on: [events-redis]
     ports:
       - "127.0.0.1:8201:8201"
     volumes:
       - whatsapp-data:/service/data
     stop_grace_period: 60s
+  events-redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: [redis-server, --appendonly, 'yes', --save, '']
+    volumes:
+      - events-data:/data
 volumes:
   whatsapp-data:
+  events-data:

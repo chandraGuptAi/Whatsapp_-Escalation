@@ -6,7 +6,7 @@ from datetime import date, timedelta
 from app.shared.logistics.engine import build_report
 from app.shared.logistics.awb import extract_awbs
 from app.shared.ist import day
-from .mappings import STATUSES
+from app.core.analysis.directory import STATUSES
 
 
 def dates(request: dict) -> list[str]:
@@ -45,12 +45,15 @@ def summarize(rows: list[dict]) -> dict:
     )
 
 
-def member(mappings: dict, group_id: str, author: str) -> dict:
+def member(mappings: dict, group_id: str, message: dict) -> dict:
+    """Directory membership for a message's sender, matched by WhatsApp id or phone number."""
+    from app.core.analysis.master_rows import same_sender
+
     return next(
-        (row for row in mappings["members"] if row.get("groupId") == group_id and row["senderId"] == author),
+        (row for row in mappings["members"] if row.get("groupId") == group_id and same_sender(row["senderId"], message)),
         None,
     ) or next(
-        (row for row in mappings["members"] if not row.get("groupId") and row["senderId"] == author), {}
+        (row for row in mappings["members"] if not row.get("groupId") and same_sender(row["senderId"], message)), {}
     )
 
 
@@ -68,7 +71,7 @@ def normalize(messages: list[dict], request: dict, mappings: dict) -> dict:
             shipments[key] = row
     by_id = {m["id"]: m for m in messages}
     for record in result["records"]:
-        identity = member(mappings, record["groupId"], record["sourceMessages"][-1].get("author"))
+        identity = member(mappings, record["groupId"], record["sourceMessages"][-1])
         assignment = groups.get(record["groupId"], {})
         eid, sid = identity.get("employeeId"), identity.get("sellerId")
         erp = shipments.get((record["groupId"], record["awb"]))
@@ -90,7 +93,7 @@ def normalize(messages: list[dict], request: dict, mappings: dict) -> dict:
                 and row["group_id"] == record["groupId"]
                 and record["firstAt"] <= row["timestamp"] < request["to"]
                 and any(c["awb"] == record["awb"] for c in extract_awbs(row.get("body", "")))
-                and member(mappings, row["group_id"], row.get("author")).get("employeeId")
+                and member(mappings, row["group_id"], row).get("employeeId")
                 and row.get("author") != record["sourceMessages"][0].get("author")
             ):
                 return row

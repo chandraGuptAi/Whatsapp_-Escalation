@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 from .normalize import buckets, dates, summarize
-from .mappings import STATUSES
+from app.core.analysis.directory import STATUSES
 from .options import SECTIONS, MILES, OBSERVED, GROUP_BY, MODES, CATEGORIES, OTHER_CATEGORY, category_of
 from .statistics import stats
 from .conversations import conversations, public_conversation, timeline

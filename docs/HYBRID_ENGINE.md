@@ -208,7 +208,7 @@ Conservative defaults are in `settings.py`; no live `.env` was edited.
 
 ## Benchmarks and verification
 
-`scripts/benchmark_hybrid.py --output benchmarks/hybrid-synthetic.json` is an offline
+`saas/scripts/benchmark_hybrid.py --output benchmarks/hybrid-synthetic.json` is an offline
 extractor benchmark. Optional `--dataset reviewed.json` accepts fixed messages,
 expected AWBs and recorded legacy report text, records metric differences and marks
 them for review. It makes no provider calls. A synthetic 107-group run took 8.795 ms

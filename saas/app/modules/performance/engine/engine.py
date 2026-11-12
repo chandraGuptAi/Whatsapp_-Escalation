@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import date
 import json
 from pathlib import Path
-from .mappings import STATUSES, validate_mappings
+from app.core.analysis.directory import STATUSES, validate_mappings
 from .normalize import normalize, summarize, buckets
 from .entities import entity_sheets, activity_sheets
 from app.shared.ist import format_time, day

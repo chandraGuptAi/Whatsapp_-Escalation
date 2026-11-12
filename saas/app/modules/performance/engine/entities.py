@@ -3,7 +3,7 @@
 from __future__ import annotations
 from datetime import date
 from .normalize import buckets, summarize, dates
-from .mappings import STATUSES
+from app.core.analysis.directory import STATUSES
 
 
 def entity_sheets(records: list[dict], mappings: dict, make, headers) -> None:

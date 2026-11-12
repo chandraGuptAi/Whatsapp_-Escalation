@@ -6,7 +6,7 @@ import time
 import hashlib
 import json
 from .engine import build_performance, assemble
-from .mappings import validate_mappings
+from app.core.analysis.directory import validate_mappings
 from .options import category_of
 from app.shared.ist import day, date_filter
 from app.core.errors import EscalationError
@@ -40,6 +40,13 @@ def period_window(options: dict, now: int | None = None) -> dict:
 
 
 MAX_MESSAGES = 100000
+
+
+def generate(runtime, options: dict) -> dict:
+    """ERP entrypoint sharing the same deterministic builder as tenant jobs."""
+    request = prepare(options, runtime.groups.list())
+    messages = runtime.groups.messages(None, request, request["groupIds"])
+    return build(request, options, messages)
 
 
 # The old generate(runtime, options) did prepare -> load -> build in one call. The SaaS job loads the

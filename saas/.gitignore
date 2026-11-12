@@ -4,4 +4,8 @@ __pycache__/
 .pytest_cache/
 .venv/
 .dev-erp/
+.events-access/
 data/
+*.egg-info/
+build/
+dist/

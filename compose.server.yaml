@@ -2,7 +2,9 @@ name: whatsapp-service
 
 services:
   whatsapp:
-    build: .
+    build:
+      context: ./saas
+      dockerfile: deploy/erp.Dockerfile
     restart: unless-stopped
     init: true
     env_file: .env
@@ -10,6 +12,8 @@ services:
       ESCALATION_DATABASE_URL: ${ESCALATION_DATABASE_URL:?Set the server PostgreSQL URL in .env}
       ESCALATION_SERVICE_TOKEN: ${ESCALATION_SERVICE_TOKEN:?Set the shared service token in .env}
       WHATSAPP_SESSION_PATH: /service/data/whatsapp-session.sqlite3
+      ESCALATION_EVENTS_REDIS_URL: redis://events-redis:6379/0
+    depends_on: [events-redis]
     ports:
       - "127.0.0.1:8202:8201"
     volumes:
@@ -25,8 +29,17 @@ services:
         max-size: "10m"
         max-file: "3"
 
+  events-redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: [redis-server, --appendonly, 'yes', --save, '']
+    volumes:
+      - events-data:/data
+    networks: [whatsapp-ai]
+
 volumes:
   whatsapp-data:
+  events-data:
 
 networks:
   whatsapp-ai:
