@@ -198,16 +198,23 @@ class Ledger:
         return [row["group_id"] for row in rows]
 
     def events(self, window: dict, group_ids: list[str]) -> list[dict]:
-        """Raise/response/resolution events inside the window (inclusive) for the given groups."""
+        """Raise/response/resolution events inside the window (inclusive) for the given groups, limited to
+        cases first raised inside the window so report totals match the rows from cases()."""
         if not self.enabled or not group_ids:
             return []
         return self.db.read(
-            "SELECT case_id, group_id, kind, ts FROM ledger_events WHERE group_id = ANY(?) AND ts >= ? AND ts <= ?",
-            (list(group_ids), window["from"], window["to"]),
+            """SELECT e.case_id, e.group_id, e.kind, e.ts FROM ledger_events e
+                 JOIN ledger_cases c ON c.id = e.case_id
+                WHERE e.group_id = ANY(?) AND e.ts >= ? AND e.ts <= ? AND c.raised_at >= ? AND c.raised_at <= ?""",
+            (list(group_ids), window["from"], window["to"], window["from"], window["to"]),
         )
 
     def cases(self, window: dict, group_ids: list[str] | None = None) -> list[dict]:
-        """Cases with any raise, response or resolution inside the window (for the ledger-based reports)."""
+        """Cases first raised inside the selected window (inclusive), for the ledger-based reports.
+
+        Older cases that were only chased, answered or resolved inside the window are excluded: a report
+        for a date shows that date's escalations only.
+        """
         if not self.enabled:
             return []
         args: list = [window["from"], window["to"]]
@@ -218,8 +225,7 @@ class Ledger:
             scope = " AND c.group_id = ANY(?)"
             args.append(list(group_ids))
         return self.db.read(
-            """SELECT c.* FROM ledger_cases c
-                WHERE EXISTS (SELECT 1 FROM ledger_events e WHERE e.case_id=c.id AND e.ts >= ? AND e.ts <= ?)"""
+            "SELECT c.* FROM ledger_cases c WHERE c.raised_at >= ? AND c.raised_at <= ?"
             + scope + " ORDER BY c.group_id, c.raised_at",
             tuple(args),
         )

@@ -7,6 +7,15 @@ from app.shared.documents import tables
 from app.shared.logistics.workbook import safe, style_sheet
 from app.core.errors import EscalationError
 
+EMPTY = "----"  # Shown in every Excel cell that has no data.
+
+
+def filled(value):
+    """Excel cell value: placeholders for missing data ("", "-", "none", None) become EMPTY."""
+    if value is None or (isinstance(value, str) and value.strip().lower() in ("", "-", "none")):
+        return EMPTY
+    return value
+
 
 def export_bulk(reports: list[dict], runtime=None) -> bytes:
     if runtime is not None:
@@ -31,8 +40,8 @@ def export_bulk(reports: list[dict], runtime=None) -> bytes:
             raise EscalationError(400, "Saved reports have incompatible table columns")
         for row in table[1:]:
             values = [report.get("group_name") or report["group_id"], *row]
-            values.extend(["-"] * (len(header) - len(values)))
-            sheet.append([v if v == "-" else safe(v) for v in values])
+            values.extend([EMPTY] * (len(header) - len(values)))
+            sheet.append([filled(v) if filled(v) == EMPTY else safe(v) for v in values])
     if header is None:
         raise EscalationError(404, "No escalation tables available for export")
     style_sheet(sheet, 1, [30] * len(header))
@@ -53,10 +62,10 @@ def export_source_rows(reports, runtime, rows=None):
     sheet.title = "Escalations"
     sheet.append(HEADERS)
     for row in rows:
-        sheet.append([v if v == "-" else safe(v) for v in row["values"]])
+        sheet.append([filled(v) if filled(v) == EMPTY else safe(v) for v in row["values"]])
         for column in (2,):
             cell = sheet.cell(sheet.max_row, column)
-            if cell.value:
+            if cell.value and cell.value != EMPTY:
                 cell.value = datetime.strptime(cell.value, "%d-%m-%Y %H:%M:%S")
                 cell.number_format = "dd-mm-yyyy hh:mm:ss"
         for column, key, number_format in ((11, "raisedAt", "h:mm am/pm"),
@@ -64,15 +73,16 @@ def export_source_rows(reports, runtime, rows=None):
                                             (14, "resolutionAt", "dd-mmm-yyyy")):
             cell = sheet.cell(sheet.max_row, column)
             value = row[key]
-            cell.value = datetime.fromtimestamp(value, IST).replace(tzinfo=None) if value is not None else "-"
+            cell.value = datetime.fromtimestamp(value, IST).replace(tzinfo=None) if value is not None else EMPTY
             cell.number_format = number_format
         sheet.cell(sheet.max_row, 5).number_format = "@"
     style_sheet(sheet, 1, [36, 24, 48, 24, 24, 18, 50, 24, 16, 24, 24, 20, 24, 24])
     evidence = book.create_sheet("Evidence")
     evidence.append(["Group ID", "AWB", "Identity", "Seller message IDs", "Response message ID", "Resolution message ID", "Order status source"])
     for row in rows:
-        evidence.append([safe(row["groupId"]), row["awb"], row["identityStatus"],
-                         ", ".join(map(str, row["sourceMessageIds"])), row["responseMessageId"], row["resolutionMessageId"], row["orderStatusSource"]])
+        evidence.append([filled(v) for v in (
+            safe(row["groupId"]), row["awb"], row["identityStatus"], ", ".join(map(str, row["sourceMessageIds"])),
+            row["responseMessageId"], row["resolutionMessageId"], row["orderStatusSource"])])
     style_sheet(evidence, 1, [36, 24, 20, 50, 24, 24, 32])
     notes = book.create_sheet("Report rules")
     notes.append(["Rule", "Meaning"])

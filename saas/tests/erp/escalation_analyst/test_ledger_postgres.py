@@ -76,6 +76,25 @@ def test_ledger_tracks_raise_response_and_rebuilds(store):
     assert ledger.status()["cases"] == {"seller:responded": 1}
 
 
+def test_report_window_lists_only_cases_raised_inside_it(store):
+    db, groups, ledger = store
+    now = int(time.time())
+    window = {"from": now - 86400, "to": now}
+    send(groups, "o1", "s@lid", "+919876543210", "Seller", "AWB 33333333333 not delivered", now - 3 * 86400)
+    send(groups, "o2", "s@lid", "+919876543210", "Seller", "AWB 33333333333 still not delivered why?", now - 900)
+    send(groups, "n1", "s@lid", "+919876543210", "Seller", "AWB 44444444444 pickup pending", now - 600)
+    send(groups, "r1", "e@lid", "+919111111111", "Staff", "AWB 33333333333 is out for delivery today", now - 300, quoted="o2")
+    from app.core.erp.storage.people import People
+    People(db, db.settings).rebuild(MAPPINGS)
+    ledger.rebuild(GROUP, "Ledger group", MAPPINGS)
+    # The older case was chased and answered inside the window, but it was raised before it: excluded.
+    assert sorted(r["awb"] for r in db.read("SELECT awb FROM ledger_cases")) == ["33333333333", "44444444444"]
+    cases = ledger.cases(window, [GROUP])
+    assert [c["awb"] for c in cases] == ["44444444444"]
+    assert {e["case_id"] for e in ledger.events(window, [GROUP])} == {cases[0]["id"]}
+    assert [c["awb"] for c in ledger.cases({"from": now - 4 * 86400, "to": now}, [GROUP])] == ["33333333333", "44444444444"]
+
+
 def test_ledger_history_survives_message_retention_and_group_delete_clears_it(store):
     db, groups, ledger = store
     now = int(time.time())
