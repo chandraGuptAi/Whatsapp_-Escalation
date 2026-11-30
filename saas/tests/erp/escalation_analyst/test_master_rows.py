@@ -113,10 +113,10 @@ def test_export_uses_source_rows_and_real_dates():
     assert [c.value for c in sheet[1]] == HEADERS
     assert isinstance(sheet.cell(2, 2).value, datetime)
     assert sheet.cell(2, 5).value == "BGSC0078363792"
-    assert sheet.cell(2, 4).value is None
+    assert sheet.cell(2, 4).value == "----"  # No data: every empty cell shows "----".
     assert [sheet.cell(1, c).value for c in range(11, 15)] == ["Esc. Raised", "Revert TAT", "Revert Date", "Resolution Date"]
     assert sheet.cell(2, 11).number_format == "h:mm am/pm"
-    assert sheet.cell(2, 13).value == "-" and sheet.cell(2, 14).value == "-"
+    assert sheet.cell(2, 13).value == "----" and sheet.cell(2, 14).value == "----"
 
 
 def test_timing_columns_display_formats_and_legacy_export():
@@ -127,7 +127,7 @@ def test_timing_columns_display_formats_and_legacy_export():
     legacy = {**REPORT, "report": "| AWB | Status |\n| --- | --- |\n| 12345678 | open |"}
     sheet = load_workbook(io.BytesIO(export_bulk([legacy]))).active
     assert [c.value for c in sheet[1]][-4:] == ["Esc. Raised", "Revert TAT", "Revert Date", "Resolution Date"]
-    assert [c.value for c in sheet[2]][-4:] == ["-", "-", "-", "-"]
+    assert [c.value for c in sheet[2]][-4:] == ["----", "----", "----", "----"]
 
 
 def test_reply_date_remains_an_excel_date():
