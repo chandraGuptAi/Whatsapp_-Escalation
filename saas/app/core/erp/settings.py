@@ -118,6 +118,13 @@ class Settings:
     scheduler_enabled: bool = field(
         default_factory=lambda: env("ESCALATION_SCHEDULER_ENABLED", "false").lower() == "true"
     )
+    # AI chat is a full assistant: answers and reports think ("high") and get a large output allowance.
+    # Reasoning tokens count toward max_tokens, so keep it large; lower these env values to cut cost.
+    chat_reasoning: str = field(default_factory=lambda: env("ESCALATION_CHAT_REASONING", "high"))
+    chat_report_reasoning: str = field(default_factory=lambda: env("ESCALATION_CHAT_REPORT_REASONING", "high"))
+    chat_max_tokens: int = field(default_factory=lambda: int(env("ESCALATION_CHAT_MAX_TOKENS", "32000")))
+    chat_report_max_tokens: int = field(default_factory=lambda: int(env("ESCALATION_CHAT_REPORT_MAX_TOKENS", "64000")))
+    chat_monthly_token_limit: int = field(default_factory=lambda: int(env("ESCALATION_CHAT_MONTHLY_TOKEN_LIMIT", "0")))
     price_input: float = 0.435
     price_output: float = 0.87
     usd_inr: float = 94

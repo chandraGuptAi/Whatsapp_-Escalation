@@ -156,8 +156,14 @@ createdb -U postgres whatsapp_escalation
 psql -U postgres -d whatsapp_escalation -v ON_ERROR_STOP=1 -f migrations/core/001_core_schema.up.sql
 psql -U postgres -d whatsapp_escalation -v ON_ERROR_STOP=1 -f migrations/core/002_worker_functions.up.sql
 psql -U postgres -d whatsapp_escalation -v ON_ERROR_STOP=1 -f migrations/core/003_erp_identity.up.sql
+psql -U postgres -d whatsapp_escalation -v ON_ERROR_STOP=1 -f migrations/core/004_erp_signed_tokens.up.sql
+psql -U postgres -d whatsapp_escalation -v ON_ERROR_STOP=1 -f migrations/core/005_wa_session_runtime.up.sql
+psql -U postgres -d whatsapp_escalation -v ON_ERROR_STOP=1 -f migrations/core/006_ai_chat.up.sql
 psql -U postgres -d whatsapp_escalation -c "ALTER ROLE app_user LOGIN PASSWORD '<strong password>'"
 ```
+
+006 builds a full-text index on `app.messages`; on a large table run it in a quiet window.
+The AI gateway writes the new `ai_calls` columns, so apply 006 before deploying this code.
 
 Monthly (or on deploy): `SELECT app.ensure_message_partitions(now()::date, 3);` as the admin role.
 
@@ -201,6 +207,71 @@ keys of every connected number.
 API (scope `whatsapp:manage`, owners/admins): `POST /v1/groups/sessions` adds a number,
 `GET /v1/groups/sessions/{id}` shows status and the QR while pairing, `POST .../reconnect`
 restarts it. The worker notices changes within 5 seconds.
+
+## AI chat in the ERP workspace (`/api/escalation/ai-chat`)
+
+The ERP admin panel reaches this through the AI Box API gateway (`/api/escalation/*` →
+`ESCALATION_SERVICE_URL`), so the chat reads each ERP user's own groups and messages
+(`app/modules/ai_chat/erp_api.py`, `erp_service.py`, storage `app/core/erp/storage/chat.py`).
+Same detector, prompts and Excel/PDF/Word exports as `/v1`, with these differences:
+
+- `POST /ai-chat/conversations/{id}/messages` → `202` with a pending answer; poll
+  `GET /ai-chat/messages/{id}` until `status` is `complete` or `error` (answers can take minutes).
+- Masking is in memory per request (phones, emails, sender names → tokens, restored in the answer).
+- Every call is a `usage_log` row with `scope = 'ai_chat'`, so it appears on the Usage & Costs page;
+  `GET /ai-chat/usage` gives today / month / total. Deleting a chat keeps those rows.
+- Cost controls. Reasoning ("thinking") tokens are billed as output at twice the input price:
+  `ESCALATION_CHAT_REASONING` (default `high`), `ESCALATION_CHAT_REPORT_REASONING` (`high`),
+  `ESCALATION_CHAT_MAX_TOKENS` (`32000`), `ESCALATION_CHAT_REPORT_MAX_TOKENS` (`64000`),
+  `ESCALATION_CHAT_MONTHLY_TOKEN_LIMIT` per user (`0` = no limit → `429` when reached).
+- Code before AI (`direct.py`): day counts ("26 nov ko kitne message") are answered by SQL with no AI
+  call; reports get their "Groups overview" and "Messages per day" tables from the database, so the AI
+  writes only the summary, open issues, observations and actions. A question containing "report"
+  uses the report layout; download buttons appear only for reports or a named format (pdf/excel/word).
+
+Other routes: `GET /ai-chat/suggestions`, `POST /ai-chat/check`, `GET|POST /ai-chat/conversations`,
+`GET|PATCH|DELETE /ai-chat/conversations/{id}`, `POST /ai-chat/messages/{id}/feedback`,
+`GET /ai-chat/messages/{id}/download?format=xlsx|pdf|docx`. JSON keys are camelCase like the other ERP routes.
+
+## AI chat (`/v1/ai_chat`)
+
+Questions and reports over the tenant's WhatsApp escalation data. Enable per tenant:
+`INSERT INTO app.tenant_modules (tenant_id, module_key) VALUES ('<tenant id>', 'ai_chat');`
+
+How an answer is built (`app/modules/ai_chat/`): the question is scanned for sensitive data
+(`sensitive.py`), then `retrieval.py` reads exact per-group counts by SQL, evidence messages (AWBs
+named in the question, full-text matches, latest messages per group) and recent saved reports, and
+one call goes through the AI gateway (names, phones and emails masked; AWBs kept). The answer cites
+evidence as `[n]` and reports as `[R1]`; only cited items come back as `sources`, plus the database.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/suggestions` | Prompt chips |
+| POST | `/check` | `{content}` → findings while the user types; nothing saved |
+| GET/POST | `/conversations` | List (`q`, `limit`, `before`) with token totals / create `{title?, scope}` |
+| GET/PATCH/DELETE | `/conversations/{id}` | Messages with sources, warnings and usage / rename or rescope |
+| POST | `/conversations/{id}/messages` | `{content, mode: answer\|report, confirm_sensitive?, scope?}` |
+| POST | `/messages/{id}/feedback` | `{rating: 1\|-1\|0}` |
+| GET | `/messages/{id}/export?format=xlsx\|pdf\|docx` | Answer + its sources as a download |
+| GET | `/usage` | `start`, `end` (IST dates), `scope=me\|tenant`, `group_by=day\|month\|user\|purpose\|model\|conversation` |
+| GET | `/usage/calls` | Every billed call, newest first |
+
+`scope` is `{"group_ids": [], "cluster_ids": [], "days": 7}`; empty lists mean every active group.
+Reading needs `reports:read`, asking `reports:write`, `scope=tenant` usage `billing:read` (owner/admin).
+
+**Sensitive data.** Secrets (API keys, passwords, OTPs, CVV, tokens, private keys) are removed and
+never saved or sent. Aadhaar, PAN, card, bank account and UPI ids are masked. Either one returns
+`409 sensitive_data` with `findings` (kind, severity, masked preview, position; never the value);
+resend with `confirm_sensitive: true` to send the cleaned text. Phones and emails are allowed and
+masked by the gateway; they come back as low-severity `warnings`. Each detection writes an
+`audit_log` row (`ai_chat.sensitive_data`) with the kinds only.
+
+**Billing.** Every AI call of every module is one `app.ai_calls` row with tokens, the price at that
+moment (`cost_usd`, `cost_inr` from `AI_PRICE_*` and `USD_INR`), `user_id` and `conversation_id`.
+Cache hits cost 0. Deleting a chat keeps its billed calls. Optional monthly limits (tokens in + out,
+IST month) in `app.tenant_modules.config` for `ai_chat`:
+`{"monthly_token_limit": 2000000, "user_monthly_token_limit": 200000}` → `429 token_budget_exceeded`.
+Gemini media extraction rows record tokens but cost 0 until a Gemini price is configured.
 
 ## Tenant-platform rollout remaining
 

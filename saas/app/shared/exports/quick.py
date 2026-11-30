@@ -155,11 +155,11 @@ def table_sheet(book: Workbook, title: str, heading: str, rows: list[list[str]])
     sheet.auto_filter.ref = f"A3:{get_column_letter(columns)}{len(rows) + 2}"
 
 
-def quick_workbook(job: dict) -> bytes:
+def quick_workbook(job: dict, title: str = "Bigship Quick Report") -> bytes:
     request, result = job["request"], job["result"] or {}
     report = result.get("report") or ""
     book = Workbook()
-    book.properties.title = "Bigship Quick Report"
+    book.properties.title = title
     book.properties.creator = "Bigship Escalation Analyst"
     sheet = book.active
     sheet.title = "Report"
@@ -168,7 +168,7 @@ def quick_workbook(job: dict) -> bytes:
     sheet.column_dimensions["B"].width = TEXT_WIDTH
 
     sheet.merge_cells("A1:B1")
-    banner = sheet.cell(1, 1, "Bigship Quick Report")
+    banner = sheet.cell(1, 1, title)
     banner.font = Font(size=16, bold=True, color="FFFFFFFF")
     banner.fill = PatternFill("solid", fgColor=BRAND)
     banner.alignment = Alignment(vertical="center", indent=1)

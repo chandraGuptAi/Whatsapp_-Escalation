@@ -16,6 +16,7 @@ from app.core.erp.storage.ledger import Ledger
 from app.core.erp.storage.facts import Facts
 from app.core.erp.storage.people import People
 from app.core.erp.storage.settings import Preferences
+from app.core.erp.storage.chat import Chats
 from app.core.ai.erp_provider import Provider
 from app.core.analysis.reports import Analysis
 from app.core.erp.whatsapp.client import WhatsAppClient
@@ -38,6 +39,7 @@ class Runtime:
         self.facts = Facts(self.db, settings, usage=self.reports.usage)
         self.people = People(self.db, settings)
         self.preferences = Preferences(self.db)
+        self.chat = Chats(self.db)
         self.provider = Provider(settings, self.reports)
         self.analysis = Analysis(self)
         self.executor = ThreadPoolExecutor(

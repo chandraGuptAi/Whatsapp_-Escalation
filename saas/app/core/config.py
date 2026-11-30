@@ -45,6 +45,10 @@ class Settings:
     wa_store_database: str = "data/wa-store.sqlite3"
     whatsapp_history_limit: int = 50
     media_max_bytes: int = 6 * 1024 * 1024
+    # DeepSeek price in USD per million tokens (same defaults as the ERP service), for billing.
+    ai_price_input_per_mtok: float = 0.435
+    ai_price_output_per_mtok: float = 0.87
+    usd_inr: float = 94.0
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -75,6 +79,9 @@ class Settings:
             wa_store_database=os.getenv("WA_STORE_DATABASE", "data/wa-store.sqlite3"),
             whatsapp_history_limit=_int("WHATSAPP_HISTORY_LIMIT", 50),
             media_max_bytes=_int("MEDIA_MAX_BYTES", 6 * 1024 * 1024),
+            ai_price_input_per_mtok=float(os.getenv("AI_PRICE_INPUT_PER_MTOK", "0.435")),
+            ai_price_output_per_mtok=float(os.getenv("AI_PRICE_OUTPUT_PER_MTOK", "0.87")),
+            usd_inr=float(os.getenv("USD_INR", "94")),
         )
 
 

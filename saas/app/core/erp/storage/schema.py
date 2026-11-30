@@ -33,6 +33,9 @@ CREATE TABLE IF NOT EXISTS analysis_observations (id INTEGER PRIMARY KEY AUTOINC
 CREATE TABLE IF NOT EXISTS report_groups (master_report_id BIGINT NOT NULL, group_id TEXT NOT NULL, group_report_id BIGINT NOT NULL, PRIMARY KEY(master_report_id,group_id));
 CREATE TABLE IF NOT EXISTS analysis_units (unit_key TEXT PRIMARY KEY, payload TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS analysis_ai_calls (call_key TEXT PRIMARY KEY, status TEXT NOT NULL, response TEXT, usage_json TEXT, created_at BIGINT NOT NULL);
+CREATE TABLE IF NOT EXISTS chat_conversations (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, scope TEXT NOT NULL, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL);
+CREATE TABLE IF NOT EXISTS chat_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, conversation_id BIGINT NOT NULL, role TEXT NOT NULL, mode TEXT NOT NULL, status TEXT NOT NULL, content TEXT NOT NULL, sources TEXT NOT NULL, warnings TEXT NOT NULL, meta TEXT NOT NULL, error TEXT, model TEXT, input_tokens BIGINT NOT NULL DEFAULT 0, output_tokens BIGINT NOT NULL DEFAULT 0, cost_usd REAL NOT NULL DEFAULT 0, cost_inr REAL NOT NULL DEFAULT 0, feedback INTEGER, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_chat_messages_conversation ON chat_messages(conversation_id,id);
 """
 
 # Additive, nullable columns for databases created before they existed (never drops or rewrites data).

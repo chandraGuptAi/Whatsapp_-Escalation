@@ -201,7 +201,7 @@ def markdown_story(text: str, width: float, s: dict) -> list:
     return story
 
 
-def report_pdf(report: dict, subject: str | None = None) -> bytes:
+def report_pdf(report: dict, subject: str | None = None, title: str | None = None) -> bytes:
     regular, bold = _fonts()
     s = _styles(regular, bold)
     s["h2"].textColor = BLUE
@@ -210,7 +210,7 @@ def report_pdf(report: dict, subject: str | None = None) -> bytes:
     margin = 16 * mm
     width = page_w - 2 * margin
     master = report.get("scope") == "master"
-    title = "Master Escalation Report" if master else "Group Escalation Report"
+    title = title or ("Master Escalation Report" if master else "Group Escalation Report")
     subject = _clean(subject or report.get("group_name") or report.get("group_id") or "").strip()
     generated = datetime.fromtimestamp(report["created_at"], IST).strftime("%d %b %Y, %I:%M %p IST")
     window = report.get("window_label") or "—"

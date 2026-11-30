@@ -6,7 +6,7 @@ import pytest
 from app.core.modules import Module, discover, job_handlers
 from app.main import create_app
 
-EXPECTED = ["groups", "logistics", "master_report", "performance", "quick_report"]
+EXPECTED = ["ai_chat", "groups", "logistics", "master_report", "performance", "quick_report"]
 
 
 def test_every_module_folder_is_discovered():

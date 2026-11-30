@@ -21,6 +21,7 @@ from app.core.erp import presets
 from app.modules.quick_report import erp_api as quick
 from app.modules.master_report import erp_saved as saved
 from app.core.events import erp_routes
+from app.modules.ai_chat import erp_api as ai_chat
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -81,6 +82,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         presets.router,
         quick.router,
         saved.router,
+        ai_chat.router,
     ):
         app.include_router(router)
     return app
