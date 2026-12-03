@@ -136,6 +136,9 @@ class Settings:
     chat_web_enabled: bool = field(default_factory=lambda: env("ESCALATION_CHAT_WEB", "true").lower() == "true")
     newsapi_key: str = field(default_factory=lambda: env("NEWSAPI_AI_KEY", ""))
     serpapi_key: str = field(default_factory=lambda: env("SERPAPI_API_KEY", ""))
+    # Gemini + Google Search grounding is tried first for news / search / trends questions (needs GEMINI_API_KEY);
+    # NewsAPI / SerpApi / Google News are the fallback.
+    chat_gemini_search: bool = field(default_factory=lambda: env("ESCALATION_CHAT_GEMINI_SEARCH", "true").lower() == "true")
     # Questions answered from live data only (no WhatsApp context): a small, quick AI call.
     chat_live_reasoning: str = field(default_factory=lambda: env("ESCALATION_CHAT_LIVE_REASONING", "low"))
     chat_live_max_tokens: int = field(default_factory=lambda: int(env("ESCALATION_CHAT_LIVE_MAX_TOKENS", "8000")))

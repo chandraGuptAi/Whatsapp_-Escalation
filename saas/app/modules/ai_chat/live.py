@@ -282,12 +282,38 @@ def gather(question: str, wanted: set[str], weather_client: Client | None, web: 
     if "weather" in wanted and weather_client is not None:
         jobs["weather"] = lambda: fetch_weather(question, weather_client, default_place)
     if web is not None:
+        legacy = {}
         if "news" in wanted:
-            jobs["news"] = lambda: web.news(question, STOP)
+            legacy["news"] = lambda: web.news(question, STOP)
         if "trends" in wanted:
-            jobs["trends"] = lambda: web.trends(question, STOP)
+            legacy["trends"] = lambda: web.trends(question, STOP)
         if "search" in wanted:
-            jobs["search"] = lambda: web.google(question)
+            legacy["search"] = lambda: web.google(question)
+        if "trends" in legacy and getattr(web, "gemini_key", ""):
+            # Google Trends numbers exist only in SerpApi; Gemini cannot see them, so never let it replace them.
+            jobs["trends"] = legacy.pop("trends")  # no Gemini fallback: it would invent a "trend"
+        if legacy and getattr(web, "gemini_key", ""):
+            def grounded_or_legacy() -> list:
+                """Gemini + Google Search first; NewsAPI / SerpApi / Google News when it fails or is empty."""
+                try:
+                    section = web.grounded(question)
+                    if section is not None:
+                        return [section]
+                except Exception as exc:
+                    logger.warning("Gemini grounding failed: %s: %s", type(exc).__name__, str(exc)[:200])
+                out = []
+                for name, job in legacy.items():
+                    try:
+                        value = job()
+                    except Exception as exc:
+                        logger.warning("Live %s failed: %s: %s", name, type(exc).__name__, str(exc)[:200])
+                        continue
+                    if value is not None:
+                        out.append(value)
+                return out
+            jobs["web"] = grounded_or_legacy
+        else:
+            jobs.update(legacy)
     live = Live()
     if not jobs:
         return live
@@ -303,6 +329,8 @@ def gather(question: str, wanted: set[str], weather_client: Client | None, web: 
             continue
         if name == "weather":
             live.weather = value
+        elif isinstance(value, list):
+            live.sections.extend(value)
         else:
             live.sections.append(value)
     return live

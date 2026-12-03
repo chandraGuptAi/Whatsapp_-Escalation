@@ -328,7 +328,10 @@ def live_data(r, question: str, mode: str) -> live.Live:
     if getattr(s, "chat_weather_enabled", False):
         weather_client = _weather_clients.setdefault(s.open_meteo_api_key, live.Client(s.open_meteo_api_key))
     if getattr(s, "chat_web_enabled", False):
-        web = _webs.setdefault((s.newsapi_key, s.serpapi_key), live.Web(s.newsapi_key, s.serpapi_key))
+        gemini_key = s.gemini_key if getattr(s, "chat_gemini_search", False) else ""
+        web = _webs.setdefault((s.newsapi_key, s.serpapi_key),
+                               live.Web(s.newsapi_key, s.serpapi_key, gemini_key=gemini_key,
+                                        gemini_model=s.gemini_model))
     try:
         return live.gather(question, wanted, weather_client, web, s.chat_weather_default_place)
     except Exception as exc:  # live data is extra: never fail the chat answer because of it
@@ -393,6 +396,13 @@ def answer(r, conversation_id: int, title: str, question_id: int, message_id: in
                         "answered_by": "open-meteo", "exports": exports}
                 r.chat.complete(message_id, live.render_answer(question, data.weather), [data.weather.source()],
                                 meta, {"model": "open-meteo"})
+                return
+            if data.weather is None and len(data.sections) == 1 and data.sections[0].answer:
+                # Gemini already answered from Google Search: show it as is, no second (slow) AI call
+                meta = {"message_count": 0, "evidence_count": 0, "group_count": 0, "group_names": [],
+                        "answered_by": "gemini-search", "exports": exports}
+                r.chat.complete(message_id, data.sections[0].answer, data.sources(""), meta,
+                                {"model": r.settings.gemini_model})
                 return
             answer_live(r, conversation_id, title, question_id, message_id, question, data, exports, now)
             return

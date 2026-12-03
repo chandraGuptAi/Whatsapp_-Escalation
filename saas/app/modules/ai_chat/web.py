@@ -38,11 +38,18 @@ hamare hamari humare humari apne apni our group groups grp asar effect impact af
 """.split())
 
 
+# Words that name a category, not a company: the question then compares the main couriers.
+GENERIC_TERMS = set("shipping shipment shipments company companies courier couriers logistics delivery "
+                    "transport which who what best top most india indian".split())
+DEFAULT_COMPANIES = ["Delhivery", "Shiprocket", "Blue Dart", "DTDC", "Ecom Express"]
+
+
 @dataclass
 class Section:
     title: str
     lines: list[str]
     sources: list[dict] = field(default_factory=list)
+    answer: str = ""  # a finished reply (Gemini): shown as is, no second AI call
 
     def text(self) -> str:
         return "\n".join([f"## {self.title}", *self.lines])
@@ -86,11 +93,57 @@ def keywords(question: str, stop: set[str], limit: int = 4) -> list[str]:
 
 
 class Web:
-    def __init__(self, newsapi_key: str = "", serpapi_key: str = "", timeout: float = TIMEOUT):
+    def __init__(self, newsapi_key: str = "", serpapi_key: str = "", timeout: float = TIMEOUT,
+                 gemini_key: str = "", gemini_model: str = ""):
         self.newsapi_key = newsapi_key
         self.serpapi_key = serpapi_key
+        self.gemini_key = gemini_key
+        self.gemini_model = gemini_model
         self.timeout = timeout
         self.cache = _Cache()
+
+    # ------------------------------------------------------------------ Gemini + Google Search grounding
+
+    def grounded(self, question: str) -> Section | None:
+        """Live answer from Gemini with Google Search grounding (news, prices, trends, latest facts).
+
+        Only the cleaned question is sent, never WhatsApp data. Returns None when not configured or
+        when Gemini gives no answer, so the caller can fall back to the NewsAPI / SerpApi fetchers."""
+        if not (self.gemini_key and self.gemini_model):
+            return None
+        query = clean_query(question, 300)
+        if not query:
+            return None
+        key = "grounded:" + query.lower()
+        cached = self.cache.get(key, NEWS_CACHE)
+        if cached is not None:
+            return cached
+        today = datetime.now(timezone(timedelta(hours=5, minutes=30))).strftime("%Y-%m-%d")
+        body = {"contents": [{"parts": [{"text": (
+                    f"Today is {today} (India). Using Google Search, answer this question with current facts. "
+                    f"Be concise (under 200 words), give dates and numbers, and do not guess.\n\nQuestion: {query}")}]}],
+                "tools": [{"google_search": {}}]}
+        response = httpx.post(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{self.gemini_model}:generateContent",
+            json=body, headers={"x-goog-api-key": self.gemini_key}, timeout=max(self.timeout, 30.0))
+        response.raise_for_status()
+        candidate = (response.json().get("candidates") or [{}])[0]
+        text = "".join(p.get("text", "") for p in (candidate.get("content") or {}).get("parts") or []).strip()
+        if not text:
+            return None
+        chunks = (candidate.get("groundingMetadata") or {}).get("groundingChunks") or []
+        lines, sources = [text], []
+        for i, chunk in enumerate((c.get("web") or {} for c in chunks[:8]), 1):
+            if not chunk.get("uri"):
+                continue
+            ref = f"G{i}"
+            lines.append(f"[{ref}] {chunk.get('title') or chunk['uri']} — {chunk['uri']}")
+            sources.append({"type": "web", "ref": ref, "title": chunk.get("title") or chunk["uri"],
+                            "url": chunk["uri"], "detail": "Google Search via Gemini", "live": True})
+        section = Section(f"Live web answer (Gemini + Google Search, query: \"{query}\"; cite as [G1], [G2] ...)",
+                          lines, sources, answer=text)
+        self.cache.put(key, section)
+        return section
 
     # ------------------------------------------------------------------ news
 
@@ -188,7 +241,7 @@ class Web:
         if cached is not None:
             return cached
         response = httpx.get("https://serpapi.com/search.json", params={**params, "api_key": self.serpapi_key},
-                             timeout=self.timeout)
+                             timeout=max(self.timeout, 30.0))  # Trends queries often take 10-20 s
         data = response.json()
         if response.status_code != 200 or data.get("error"):
             raise RuntimeError(str(data.get("error") or response.status_code)[:200])
@@ -235,6 +288,11 @@ class Web:
         terms = [t for t in terms if t][:5]
         if not terms:
             return self._trending_now()
+        if all(set(t.lower().split()) <= GENERIC_TERMS for t in terms):
+            terms = DEFAULT_COMPANIES  # "which shipping company is trending": compare the big couriers
+        return self._interest(terms)
+
+    def _interest(self, terms: list[str]) -> Section | None:
         data = self._serpapi({"engine": "google_trends", "q": ",".join(terms), "geo": "IN", "date": "today 1-m",
                               "data_type": "TIMESERIES"}, TRENDS_CACHE)
         timeline = (data.get("interest_over_time") or {}).get("timeline_data") or []

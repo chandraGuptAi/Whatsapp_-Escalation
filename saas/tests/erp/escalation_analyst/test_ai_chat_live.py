@@ -180,3 +180,44 @@ def test_escalation_question_does_not_search_the_web(client, monkeypatch):
                         json={"content": "AWB 12345678 search karo, latest status?"}).json()
     assert wait(client, asked["answer"]["id"])["status"] == "complete"
     assert fake.calls == [] and "Live" not in sent[0][1]
+
+
+# ------------------------------------------------------------------ Gemini + Google Search grounding
+
+class _Resp:
+    def __init__(self, data):
+        self._data = data
+
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        return self._data
+
+
+def test_gemini_grounding_is_primary_and_sends_only_the_clean_query(monkeypatch):
+    from app.modules.ai_chat import web as web_module
+    sent = {}
+
+    def post(url, json=None, headers=None, timeout=None):
+        sent["body"] = json
+        return _Resp({"candidates": [{"content": {"parts": [{"text": "Gold is Rs 75,000 per 10g."}]},
+                                      "groundingMetadata": {"groundingChunks": [
+                                          {"web": {"uri": "https://example.com/gold", "title": "Gold rate"}}]}}]})
+
+    monkeypatch.setattr(web_module.httpx, "post", post)
+    w = live.Web(gemini_key="k", gemini_model="gemini-x")
+    data = live.gather("gold price today 9876543210", {"search"}, None, w)
+    assert "Gold is Rs 75,000" in data.prompt() and [s["ref"] for s in data.sources("")] == ["G1"]
+    assert "9876543210" not in str(sent["body"]) and sent["body"]["tools"] == [{"google_search": {}}]
+
+
+def test_gemini_failure_falls_back_to_legacy_sources(monkeypatch):
+    class Fallback(FakeWeb):
+        gemini_key = "k"
+
+        def grounded(self, question):
+            raise RuntimeError("boom")
+
+    data = live.gather("aaj ki top news batao", {"news"}, None, Fallback())
+    assert [s["ref"] for s in data.sources("")] == ["N1", "N2"]
