@@ -8,6 +8,11 @@ from pathlib import Path
 from app.core.errors import EscalationError
 from app.core.erp.whatsapp.worker import run_native
 
+# WhatsApp ends a pairing attempt after ~6 QR codes (~160 s). While someone is pairing, start a
+# fresh attempt automatically so the screen keeps showing a scannable code instead of "expired".
+PAIRING_WINDOW_SECONDS = 600
+RENEW_CHECK_SECONDS = 1
+
 
 class WhatsAppClient:
     def __init__(self, runtime):
@@ -20,6 +25,7 @@ class WhatsAppClient:
         self._status = dict(state="disconnected", transport="python", qrImage=None, expiresAt=None,
                             hasSession=Path(self.settings.whatsapp_session_path).exists(),
                             message="Connect WhatsApp to pair this Python service.", revision=0)
+        self._pairing_until = 0.0
 
     def status(self) -> dict:
         with self._lifecycle:
@@ -39,18 +45,22 @@ class WhatsAppClient:
 
     def reconnect(self) -> dict:
         with self._lifecycle:
+            self._pairing_until = time.monotonic() + PAIRING_WINDOW_SECONDS
             state = self.status()
             if self.process and self.process.is_alive() and (
                 state["state"] in ("ready", "initializing") or state["qrImage"]
             ):
                 return {"ok": True, "state": state["state"]}
+            return self._start("Starting the Python WhatsApp client...")
+
+    def _start(self, message: str) -> dict:
+        with self._lifecycle:
             self._stop()
             context = get_context("spawn")
             self.states, self.commands, self.replies = [context.Queue() for _ in range(3)]
             self._queues = [self.states, self.commands, self.replies]
             self.stop_event = context.Event()
-            self._status.update(state="initializing", qrImage=None, expiresAt=None,
-                                message="Starting the Python WhatsApp client...")
+            self._status.update(state="initializing", qrImage=None, expiresAt=None, message=message)
             self.events.emit({"type": "connection", "status": dict(self._status)})
             self.process = context.Process(target=run_native,
                 args=(self.settings, self.states, self.commands, self.replies, self.stop_event),
@@ -71,6 +81,30 @@ class WhatsAppClient:
 
             if self.events.enabled:
                 threading.Thread(target=exited, name='whatsapp-exit-events', daemon=True).start()
+            stop_event = self.stop_event
+
+            def renew():
+                # Watches only in-memory worker state; never touches the database.
+                while not stop_event.wait(RENEW_CHECK_SECONDS):
+                    with self._lifecycle:
+                        if self.process is not process:
+                            return
+                        state = self.status()
+                        if state["state"] == "ready":
+                            return
+                        if state["state"] != "qr_required" or state["qrImage"]:
+                            continue
+                        if time.monotonic() >= self._pairing_until:
+                            self._status.update(message="QR codes paused after 10 minutes. Retry to request a fresh code.")
+                            self.events.emit({"type": "connection", "status": self.status()})
+                            return
+                        try:
+                            self._start("Generating a fresh QR code...")
+                        except EscalationError:
+                            continue  # old worker still closing; try again on the next tick
+                        return
+
+            threading.Thread(target=renew, name='whatsapp-qr-renew', daemon=True).start()
             return {"ok": True, "state": "initializing"}
 
     def _stop(self):

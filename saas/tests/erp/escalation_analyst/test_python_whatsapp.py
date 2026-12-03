@@ -218,3 +218,37 @@ def test_expired_qr_restarts_only_python_worker_even_if_sdk_close_hangs(client,m
         assert manager.status()['qrImage']
     finally:
         manager.close()
+
+
+def test_expired_qr_is_renewed_automatically_while_pairing(client,monkeypatch):
+    from queue import Queue
+    from app.core.erp.whatsapp import client as controller
+    monkeypatch.setattr(controller,'RENEW_CHECK_SECONDS',0.02)
+    created=[]
+    class PrivateQueue(Queue):
+        def cancel_join_thread(self): pass
+        def close(self): pass
+    class Process:
+        def __init__(self,**options): self.states=options['args'][1];self.alive=False;self.terminated=False;created.append(self)
+        def start(self):
+            self.alive=True
+            self.states.put(dict(state='qr_required',qrImage='qr-%d'%len(created),expiresAt=int(time.time()*1000)+60000))
+        def is_alive(self): return self.alive
+        def join(self,timeout=None): pass
+        def terminate(self): self.terminated=True;self.alive=False
+        def close(self): pass
+    context=SimpleNamespace(Queue=PrivateQueue,Event=threading.Event,Process=Process)
+    monkeypatch.setattr(controller,'get_context',lambda method:context)
+    manager=controller.WhatsAppClient(client.app.state.runtime)
+    try:
+        manager.reconnect()
+        assert manager.status()['qrImage']=='qr-1'
+        manager.states.put({'qrImage':None,'expiresAt':None})  # WhatsApp ended this pairing attempt
+        wait_until(lambda:manager.status()['qrImage']=='qr-2')
+        assert created[0].terminated and len(created)==2
+        manager._pairing_until=0  # pairing window over: no further restarts
+        manager.states.put({'qrImage':None,'expiresAt':None})
+        time.sleep(0.2)
+        assert len(created)==2 and 'Retry' in manager.status()['message']
+    finally:
+        manager.close()

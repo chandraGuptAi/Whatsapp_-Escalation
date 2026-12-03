@@ -113,6 +113,9 @@ class Settings:
     # Per-message facts (PostgreSQL only): rules for every message, a cheap AI model for the labels.
     facts_ai_enabled: bool = field(default_factory=lambda: env("ESCALATION_FACTS_AI_ENABLED", "true").lower() == "true")
     facts_ai_model: str = field(default_factory=lambda: env("ESCALATION_FACTS_AI_MODEL", env("GEMINI_MEDIA_MODEL", "gemini-3.1-flash-lite")))
+    # USD per 1M tokens for the facts model (Gemini 3.1 Flash-Lite list price); override via env if it changes.
+    facts_ai_price_input: float = field(default_factory=lambda: float(env("ESCALATION_FACTS_AI_PRICE_INPUT", "0.25")))
+    facts_ai_price_output: float = field(default_factory=lambda: float(env("ESCALATION_FACTS_AI_PRICE_OUTPUT", "1.50")))
     facts_ai_batch: int = field(default_factory=lambda: min(100, max(1, int(env("ESCALATION_FACTS_AI_BATCH", "40")))))
     facts_ai_concurrency: int = field(default_factory=lambda: max(1, int(env("ESCALATION_FACTS_AI_CONCURRENCY", "4"))))
     scheduler_enabled: bool = field(
@@ -125,6 +128,19 @@ class Settings:
     chat_max_tokens: int = field(default_factory=lambda: int(env("ESCALATION_CHAT_MAX_TOKENS", "32000")))
     chat_report_max_tokens: int = field(default_factory=lambda: int(env("ESCALATION_CHAT_REPORT_MAX_TOKENS", "64000")))
     chat_monthly_token_limit: int = field(default_factory=lambda: int(env("ESCALATION_CHAT_MONTHLY_TOKEN_LIMIT", "0")))
+    # Live weather in AI chat (Open-Meteo). The key is optional (paid customer API); blank uses the free API.
+    chat_weather_enabled: bool = field(default_factory=lambda: env("ESCALATION_CHAT_WEATHER", "true").lower() == "true")
+    open_meteo_api_key: str = field(default_factory=lambda: env("OPEN_METEO_API_KEY", ""))
+    chat_weather_default_place: str = field(default_factory=lambda: env("ESCALATION_CHAT_WEATHER_PLACE", "New Delhi"))
+    # Live news (NewsAPI.ai, Google News RSS fallback), Google search and Google Trends (SerpApi) in AI chat.
+    chat_web_enabled: bool = field(default_factory=lambda: env("ESCALATION_CHAT_WEB", "true").lower() == "true")
+    newsapi_key: str = field(default_factory=lambda: env("NEWSAPI_AI_KEY", ""))
+    serpapi_key: str = field(default_factory=lambda: env("SERPAPI_API_KEY", ""))
+    # Questions answered from live data only (no WhatsApp context): a small, quick AI call.
+    chat_live_reasoning: str = field(default_factory=lambda: env("ESCALATION_CHAT_LIVE_REASONING", "low"))
+    chat_live_max_tokens: int = field(default_factory=lambda: int(env("ESCALATION_CHAT_LIVE_MAX_TOKENS", "8000")))
     price_input: float = 0.435
     price_output: float = 0.87
     usd_inr: float = 94
+    # Usage & Costs page filter: only models whose name starts with this ("" = all models).
+    usage_model_prefix: str = field(default_factory=lambda: env("ESCALATION_USAGE_MODEL_PREFIX", "deepseek"))

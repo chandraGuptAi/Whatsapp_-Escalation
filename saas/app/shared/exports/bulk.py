@@ -61,21 +61,23 @@ def export_source_rows(reports, runtime, rows=None):
     sheet = book.active
     sheet.title = "Escalations"
     sheet.append(HEADERS)
-    for row in rows:
+    # Track the row index ourselves: openpyxl's sheet.max_row scans every cell, so calling it per row
+    # made large exports quadratic (10k cases took ~7 minutes and the browser gave up).
+    for index, row in enumerate(rows, 2):
         sheet.append([filled(v) if filled(v) == EMPTY else safe(v) for v in row["values"]])
         for column in (2,):
-            cell = sheet.cell(sheet.max_row, column)
+            cell = sheet.cell(index, column)
             if cell.value and cell.value != EMPTY:
                 cell.value = datetime.strptime(cell.value, "%d-%m-%Y %H:%M:%S")
                 cell.number_format = "dd-mm-yyyy hh:mm:ss"
         for column, key, number_format in ((11, "raisedAt", "h:mm am/pm"),
                                             (13, "responseAt", "dd-mmm-yyyy"),
                                             (14, "resolutionAt", "dd-mmm-yyyy")):
-            cell = sheet.cell(sheet.max_row, column)
+            cell = sheet.cell(index, column)
             value = row[key]
             cell.value = datetime.fromtimestamp(value, IST).replace(tzinfo=None) if value is not None else EMPTY
             cell.number_format = number_format
-        sheet.cell(sheet.max_row, 5).number_format = "@"
+        sheet.cell(index, 5).number_format = "@"
     style_sheet(sheet, 1, [36, 24, 48, 24, 24, 18, 50, 24, 16, 24, 24, 20, 24, 24])
     evidence = book.create_sheet("Evidence")
     evidence.append(["Group ID", "AWB", "Identity", "Seller message IDs", "Response message ID", "Resolution message ID", "Order status source"])

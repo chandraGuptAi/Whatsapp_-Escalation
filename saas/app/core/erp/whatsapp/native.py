@@ -13,6 +13,7 @@ from app.core.errors import EscalationError
 from app.core.erp.whatsapp.messages import MessageReceiver, jid
 
 logger = logging.getLogger("escalation_analyst.whatsapp")
+QR_GRACE_SECONDS = 5
 
 
 class NativeWhatsApp:
@@ -57,9 +58,13 @@ class NativeWhatsApp:
             if self._closing:
                 return
             self._qr_number += 1
+            # WhatsApp sends the next code exactly when the current one lapses (60 s, then 20 s).
+            # The grace keeps the current code on screen until its replacement arrives, so the
+            # page swaps QR images instead of flashing "expired" in between.
+            lifetime = (60 if self._qr_number == 1 else 20) + QR_GRACE_SECONDS
             self._status.update(state="qr_required", message="Scan using WhatsApp > Linked Devices > Link a device.",
                                 qrImage="data:image/svg+xml;base64," + base64.b64encode(output.getvalue()).decode(),
-                                expiresAt=int(time.time() * 1000) + (60000 if self._qr_number == 1 else 20000),
+                                expiresAt=int((time.time() + lifetime) * 1000),
                                 revision=self._status["revision"] + 1)
             if self.publish: self.publish(dict(self._status))
             self.r.db.events.emit({"type": "connection", "status": dict(self._status)})
@@ -76,7 +81,7 @@ class NativeWhatsApp:
                         self.publish(dict(self._status))
                     self.r.db.events.emit({"type": "connection", "status": dict(self._status)})
 
-            self._qr_expiry = threading.Timer(60 if self._qr_number == 1 else 20, expire)
+            self._qr_expiry = threading.Timer(lifetime, expire)
             self._qr_expiry.daemon = True
             self._qr_expiry.start()
 

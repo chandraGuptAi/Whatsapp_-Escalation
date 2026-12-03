@@ -159,11 +159,13 @@ class Reports:
             (int(time.time()),) + tuple(values.get(k) for k in keys),
         )
 
-    def usage_log(self, limit: int) -> list[dict]:
-        return self.db.read("SELECT * FROM usage_log ORDER BY ts DESC,id DESC LIMIT ?", (limit,))
-
-    def usage_totals(self, since: int = 0) -> dict:
+    def usage_log(self, limit: int, model_prefix: str = "") -> list[dict]:
         return self.db.read(
-            "SELECT COUNT(*) AS calls,COALESCE(SUM(input_tokens),0) AS input_tokens,COALESCE(SUM(output_tokens),0) AS output_tokens,COALESCE(SUM(cost_usd),0) AS cost_usd,COALESCE(SUM(cost_inr),0) AS cost_inr FROM usage_log WHERE ts>=?",
-            (since,),
+            "SELECT * FROM usage_log WHERE model LIKE ? ORDER BY ts DESC,id DESC LIMIT ?", (model_prefix + "%", limit)
+        )
+
+    def usage_totals(self, since: int = 0, model_prefix: str = "") -> dict:
+        return self.db.read(
+            "SELECT COUNT(*) AS calls,COALESCE(SUM(input_tokens),0) AS input_tokens,COALESCE(SUM(output_tokens),0) AS output_tokens,COALESCE(SUM(cost_usd),0) AS cost_usd,COALESCE(SUM(cost_inr),0) AS cost_inr FROM usage_log WHERE ts>=? AND model LIKE ?",
+            (since, model_prefix + "%"),
         )[0]

@@ -13,6 +13,11 @@ services:
       ESCALATION_SERVICE_TOKEN: ${ESCALATION_SERVICE_TOKEN:?Set the shared service token in .env}
       WHATSAPP_SESSION_PATH: /service/data/whatsapp-session.sqlite3
       ESCALATION_EVENTS_REDIS_URL: redis://events-redis:6379/0
+      # Live updates (QR push, no polling). Signer is created once inside the data volume:
+      #   docker exec whatsapp-service-whatsapp-1 python -m scripts.events_access init \
+      #     --tenant bigship --redis-url redis://events-redis:6379/0
+      ESCALATION_EVENTS_ACCESS_DIR: /service/data/events-access
+      ESCALATION_EVENTS_AUTO_GRANT: "true"
     depends_on: [events-redis]
     ports:
       - "127.0.0.1:8202:8201"

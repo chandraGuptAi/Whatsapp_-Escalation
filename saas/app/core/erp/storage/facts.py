@@ -145,7 +145,10 @@ class Facts:
             for batch, labels, usage in pool.map(run, batches):
                 self._save_ai(batch, labels)
                 if usage and self.usage:
-                    self.usage(dict(scope="facts", model=self.settings.facts_ai_model, **usage))
+                    usd = (usage.get("input_tokens", 0) / 1e6 * self.settings.facts_ai_price_input
+                           + usage.get("output_tokens", 0) / 1e6 * self.settings.facts_ai_price_output)
+                    self.usage(dict(scope="facts", model=self.settings.facts_ai_model,
+                                    cost_usd=usd, cost_inr=usd * self.settings.usd_inr, **usage))
         return len(rows)
 
     @staticmethod

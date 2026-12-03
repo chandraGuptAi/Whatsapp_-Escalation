@@ -18,7 +18,7 @@ from app.core.errors import EscalationError
 from app.shared.awb import find_awbs
 from app.shared.ist import IST
 
-from . import direct, retrieval, sensitive
+from . import direct, live, retrieval, sensitive
 from .masking import Masker
 from .service import PROMPT_VERSIONS, _meaningful, _stored_warning, _title, system_prompt
 
@@ -313,11 +313,89 @@ def day_count(r, question: str, scope: dict, day) -> direct.DayCount:
                            scope_groups=len(groups), top=top, last_message_at=_dt(last))
 
 
+_weather_clients: dict[str, live.Client] = {}
+_webs: dict[tuple[str, str], live.Web] = {}
+LIVE_HISTORY_TURNS = 6
+
+
+def live_data(r, question: str, mode: str) -> live.Live:
+    """Weather / news / Google search / trends the question asks for (empty when off or not asked)."""
+    if mode != "answer":
+        return live.Live()
+    s = r.settings
+    wanted = live.intents(question, live.needs_data(question))
+    weather_client = web = None
+    if getattr(s, "chat_weather_enabled", False):
+        weather_client = _weather_clients.setdefault(s.open_meteo_api_key, live.Client(s.open_meteo_api_key))
+    if getattr(s, "chat_web_enabled", False):
+        web = _webs.setdefault((s.newsapi_key, s.serpapi_key), live.Web(s.newsapi_key, s.serpapi_key))
+    try:
+        return live.gather(question, wanted, weather_client, web, s.chat_weather_default_place)
+    except Exception as exc:  # live data is extra: never fail the chat answer because of it
+        logger.warning("Live data failed: %s", type(exc).__name__)
+        return live.Live()
+
+
+def _generate(r, conversation_id: int, title: str, masked: str, mode: str, reasoning: str, max_tokens: int
+              ) -> tuple[str, dict]:
+    token = request_options.set({"reasoning": reasoning, "max_tokens": max_tokens, "max_retries": 1})
+    try:
+        raw = r.provider.generate(system_prompt(mode), masked,
+                                  dict(scope="ai_chat", group_id=f"chat:{conversation_id}", group_name=title[:120]))
+        return raw, dict(request_options.get().get("usage") or {})
+    finally:
+        request_options.reset(token)
+
+
+def _usage(r, usage: dict) -> dict:
+    usd = float(usage.get("estimated_cost_usd") or 0)
+    return {"model": usage.get("model_name") or r.settings.model,
+            "input_tokens": int(usage.get("input_tokens") or 0),
+            "output_tokens": int(usage.get("output_tokens") or 0),
+            "cost_usd": usd, "cost_inr": usd * r.settings.usd_inr}
+
+
+def answer_live(r, conversation_id: int, title: str, question_id: int, message_id: int, question: str,
+                data: live.Live, exports: list, now: datetime) -> None:
+    """A question about the outside world (news, search, trends, weather): one small AI call over the
+    live data only, without loading the WhatsApp escalation data."""
+    history = r.chat.history(conversation_id, question_id, LIVE_HISTORY_TURNS)
+    lines = [f"Current time: {now.astimezone(IST).strftime('%A %d %b %Y, %I:%M %p')} IST",
+             "Answer type: chat answer from live web data (the WhatsApp escalation data is not loaded for this "
+             "question)"]
+    if history:
+        lines += ["", "## Conversation so far"]
+        lines += [f"{'User' if t['role'] == 'user' else 'Assistant'}: {retrieval.clip(t['content'], 1500)}"
+                  for t in history]
+    lines += ["", "## Question", question]
+    text = "\n".join(lines)
+    masker = Masker(keep=set(find_awbs(text)))
+    masked = data.prompt() + "\n\n" + masker.mask(text)  # public live data is not masked
+    raw, usage = _generate(r, conversation_id, title, masked, "answer", r.settings.chat_live_reasoning,
+                           r.settings.chat_live_max_tokens)
+    reply = masker.restore(raw).strip()
+    meta = {"message_count": 0, "evidence_count": 0, "group_count": 0, "group_names": [],
+            "masked_values": masker.count, "prompt_version": PROMPT_VERSIONS["answer"], "answered_by": "ai-live",
+            "exports": exports}
+    r.chat.complete(message_id, reply, data.sources(reply), meta, _usage(r, usage))
+
+
 def answer(r, conversation_id: int, title: str, question_id: int, message_id: int, question: str, scope: dict,
            mode: str) -> None:
     exports = direct.requested_exports(question, mode)
     try:
         now = datetime.now(timezone.utc)
+        data = live_data(r, question, mode)
+        if data and not live.needs_data(question):
+            if data.weather is not None and not data.sections and not live.needs_ai(question):
+                # weather only: answered from a template, no AI call, no tokens
+                meta = {"message_count": 0, "evidence_count": 0, "group_count": 0, "group_names": [],
+                        "answered_by": "open-meteo", "exports": exports}
+                r.chat.complete(message_id, live.render_answer(question, data.weather), [data.weather.source()],
+                                meta, {"model": "open-meteo"})
+                return
+            answer_live(r, conversation_id, title, question_id, message_id, question, data, exports, now)
+            return
         day = direct.day_count_question(question, now) if mode == "answer" else None
         if day is not None:  # answered from the database: no AI call, no tokens
             counted = day_count(r, question, scope, day)
@@ -334,33 +412,25 @@ def answer(r, conversation_id: int, title: str, question_id: int, message_id: in
         text = retrieval.render(context, question=question, history=history, mode=mode)
         masker = Masker(keep=set(find_awbs(text)))
         masked = masker.mask(text, context.sender_names)
+        if data:  # public live data, added after masking so place and source names are not replaced
+            masked += "\n\n" + data.prompt()
         report = mode == "report"
-        token = request_options.set({
-            "reasoning": r.settings.chat_report_reasoning if report else r.settings.chat_reasoning,
-            "max_tokens": r.settings.chat_report_max_tokens if report else r.settings.chat_max_tokens,
-            "max_retries": 1})
-        try:
-            raw = r.provider.generate(system_prompt(mode), masked,
-                                      dict(scope="ai_chat", group_id=f"chat:{conversation_id}", group_name=title[:120]))
-            usage = dict(request_options.get().get("usage") or {})
-        finally:
-            request_options.reset(token)
+        raw, usage = _generate(r, conversation_id, title, masked, mode,
+                               r.settings.chat_report_reasoning if report else r.settings.chat_reasoning,
+                               r.settings.chat_report_max_tokens if report else r.settings.chat_max_tokens)
         reply = masker.restore(raw).strip()
         sources = retrieval.cited_sources(reply, context)
+        if data:
+            sources[:0] = data.sources(reply)
         if report:  # the data tables come from the database, not from the AI
             reply += "\n\n" + direct.report_tables(context)
-        usd = float(usage.get("estimated_cost_usd") or 0)
         meta = {"message_count": context.message_count, "evidence_count": len(context.evidence),
                 "group_count": len(context.groups), "group_names": [g["name"] for g in context.groups][:50],
                 "window_label": context.window_label(), "window_start": int(context.window_start.timestamp()),
                 "window_end": int(context.window_end.timestamp()), "masked_values": masker.count,
                 "prompt_version": PROMPT_VERSIONS[mode], "answered_by": "ai", "budget": context.budget.kind,
                 "exports": exports}
-        r.chat.complete(message_id, reply, sources, meta,
-                        {"model": usage.get("model_name") or r.settings.model,
-                         "input_tokens": int(usage.get("input_tokens") or 0),
-                         "output_tokens": int(usage.get("output_tokens") or 0),
-                         "cost_usd": usd, "cost_inr": usd * r.settings.usd_inr})
+        r.chat.complete(message_id, reply, sources, meta, _usage(r, usage))
     except EscalationError as exc:
         r.chat.fail(message_id, exc.message)
     except Exception as exc:  # never leave the answer spinning

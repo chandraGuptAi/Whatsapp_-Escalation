@@ -58,12 +58,14 @@ def delete_data(body: DeleteData, request: Request, current=Depends(user)) -> di
 
 @router.get("/usage")
 def usage(limit: int = Query(200, ge=1, le=1000), r=Depends(runtime)) -> dict:
+    # The Usage & Costs page shows only DeepSeek spend; other models (e.g. Gemini facts) stay logged but hidden here.
+    only = r.settings.usage_model_prefix
     return dict(
         rate=r.settings.usd_inr,
-        total=r.reports.usage_totals(),
-        today=r.reports.usage_totals(midnight(day(time.time()))),
-        last24h=r.reports.usage_totals(int(time.time()) - 86400),
-        log=r.reports.usage_log(limit),
+        total=r.reports.usage_totals(model_prefix=only),
+        today=r.reports.usage_totals(midnight(day(time.time())), model_prefix=only),
+        last24h=r.reports.usage_totals(int(time.time()) - 86400, model_prefix=only),
+        log=r.reports.usage_log(limit, model_prefix=only),
     )
 
 
