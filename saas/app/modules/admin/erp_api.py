@@ -251,6 +251,21 @@ def known(v: Viewer, ids: list[str]) -> list[str]:
     return ids
 
 
+@router.get("/managers")
+def list_managers(request: Request, v: Viewer = Depends(viewer)) -> dict:
+    """Everyone currently promoted to manager (as saved in admin_managers), for the assign/transfer picker."""
+    known_ids, assigned = set(v.org.user_ids()), v.org.assignments()
+    rows = v.org.rows(f"SELECT user_id, promoted_by, promoted_at FROM {v.org.t('admin_managers')} ORDER BY promoted_at")
+    out = []
+    for uid, by, at in rows:
+        if uid not in known_ids or not (v.is_admin or uid == v.id):
+            continue
+        info, link = whatsapp_info(request, uid), connection(request, uid)
+        out.append(dict(userId=uid, name=info["name"], number=info["number"], state=link["state"],
+                        staff=sum(1 for m in assigned.values() if m == uid), promotedBy=by, promotedAt=at))
+    return {"managers": out, "total": len(out)}
+
+
 @router.post("/managers")
 def promote(body: Promote, request: Request, v: Viewer = Depends(admin_only)) -> dict:
     ids = known(v, body.userIds)
@@ -260,7 +275,8 @@ def promote(body: Promote, request: Request, v: Viewer = Depends(admin_only)) ->
         for uid in ids:
             # A manager cannot also be someone's report: that would create a chain/cycle.
             if uid in assigned:
-                raise EscalationError(409, f"{uid} reports to a manager. Unassign them before promoting.")
+                conn.execute(v.org.q(f"DELETE FROM {v.org.t('admin_assignments')} WHERE employee_id=?"), (uid,))
+                v.org.audit(conn, v.id, "unassign", uid, f"from {assigned[uid]} (promoted)")
             conn.execute(v.org.q(f"INSERT INTO {v.org.t('admin_managers')}(user_id,promoted_by,promoted_at) VALUES(?,?,?) "
                                  "ON CONFLICT(user_id) DO NOTHING"), (uid, v.id, int(time.time())))
             v.org.audit(conn, v.id, "promote_manager", uid)
@@ -341,6 +357,76 @@ def group_rows(request: Request, uid: str) -> list[dict]:
         "FROM whatsapp_groups g LEFT JOIN messages m ON m.group_id=g.group_id "
         "LEFT JOIN group_name_overrides o ON o.group_id=g.group_id LEFT JOIN group_names_learned l ON l.group_id=g.group_id "
         "GROUP BY g.group_id,g.group_name,g.is_active,o.name,l.name ORDER BY last_message_ts DESC", (start,))
+
+
+# ---------------------------------------------------------------- WhatsApp reconnect and export (audited)
+
+def whatsapp_info(request: Request, uid: str) -> dict:
+    live = request.app.state.runtimes.loaded(uid)
+    info = (live.whatsapp.status() if live else {}) or {}
+    return dict(number=info.get("number") or info.get("phone"), name=info.get("name"), businessName=info.get("businessName"))
+
+
+def reconnect_one(request: Request, v: Viewer, uid: str) -> dict:
+    """Restart the employee's WhatsApp from its saved session. A number that was never linked needs the
+    employee to scan a QR themselves, so it is reported, not started."""
+    link = connection(request, uid)
+    if link["state"] == "ready":
+        return dict(userId=uid, state="ready", result="already_connected")
+    if not link["hasSession"]:
+        return dict(userId=uid, state=link["state"], result="not_linked")
+    status = request.app.state.runtimes.get(uid).whatsapp.reconnect() or {}
+    v.org.log(v.id, "reconnect_whatsapp", uid, f"from {link['state']}")
+    return dict(userId=uid, state=status.get("state", "initializing"), result="started")
+
+
+@router.post("/employees/{uid}/reconnect")
+def reconnect(uid: str, request: Request, v: Viewer = Depends(viewer)) -> dict:
+    allowed(v, uid)
+    out = reconnect_one(request, v, uid)
+    if out["result"] == "not_linked":
+        raise EscalationError(409, "This employee has not linked WhatsApp yet. They need to scan the QR from their own workspace.")
+    return out
+
+
+@router.post("/reconnect")
+def reconnect_all(request: Request, v: Viewer = Depends(viewer)) -> dict:
+    """Reconnect every disconnected number the viewer may see (admin: everyone, manager: their team)."""
+    results = []
+    for uid in v.org.user_ids():
+        if not v.can_see(uid):
+            continue
+        try:
+            results.append(reconnect_one(request, v, uid))
+        except Exception as error:  # one broken workspace must not stop the rest
+            results.append(dict(userId=uid, state="error", result="failed", error=str(error)[:200]))
+    count = lambda kind: sum(r["result"] == kind for r in results)
+    return dict(started=count("started"), alreadyConnected=count("already_connected"), notLinked=count("not_linked"),
+                failed=count("failed"), results=results)
+
+
+@router.get("/export")
+def export_members(request: Request, v: Viewer = Depends(viewer)) -> Response:
+    import csv
+    import io
+    from datetime import datetime, timedelta, timezone
+    ist = timezone(timedelta(hours=5, minutes=30))
+    data, managers, assigned = snapshot(request), v.org.managers(), v.org.assignments()
+    out = io.StringIO()
+    out.write("﻿")  # Excel opens UTF-8 names correctly with a BOM
+    w = csv.writer(out)
+    w.writerow(["User ID", "Name", "WhatsApp number", "Business", "Role", "Reports to", "WhatsApp status",
+                "Groups", "Messages", "Messages today", "Last message (IST)"])
+    for uid in sorted(u for u in data if v.can_see(u)):
+        row, info = employee_row(request, uid, data[uid], managers, assigned), whatsapp_info(request, uid)
+        last = datetime.fromtimestamp(row["lastMessageAt"], ist).strftime("%d %b %Y %I:%M %p") if row["lastMessageAt"] else ""
+        w.writerow([uid, info["name"] or "", info["number"] or "", info["businessName"] or "", row["role"].title(),
+                    "" if row["role"] == "manager" else row["managerId"] or "", row["state"], row["groups"],
+                    row["messages"], row["messagesToday"], last])
+    v.org.log(v.id, "export_members", v.role)
+    stamp = datetime.now(ist).strftime("%Y%m%d-%H%M")
+    return Response(out.getvalue(), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="team-members-{stamp}.csv"'})
 
 
 @router.get("/employees/{uid}")
