@@ -34,6 +34,11 @@ class Runtimes:
             runtime = self._runtimes.get(user_id)
         return runtime.whatsapp.status() if runtime else None
 
+    def loaded(self, user_id):
+        """The already-running runtime, or None; never starts one."""
+        with self._lock:
+            return self._runtimes.get(user_id)
+
     def start(self):
         if self.settings.whatsapp_autostart:
             for user_id in self.registry.users():
