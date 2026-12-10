@@ -13,7 +13,7 @@ import re
 import threading
 import time
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 
@@ -50,9 +50,22 @@ class Section:
     lines: list[str]
     sources: list[dict] = field(default_factory=list)
     answer: str = ""  # a finished reply (Gemini): shown as is, no second AI call
+    usage: dict = field(default_factory=dict)  # Gemini tokens of the call that made it (empty from cache)
 
     def text(self) -> str:
         return "\n".join([f"## {self.title}", *self.lines])
+
+
+def gemini_usage(payload: dict, model: str, seconds: float) -> dict:
+    """Tokens of one Gemini generateContent call (thinking tokens are billed as output)."""
+    meta = payload.get("usageMetadata") or {}
+    if not meta:
+        return {}
+    thoughts = int(meta.get("thoughtsTokenCount") or 0)
+    return {"model": payload.get("modelVersion") or model,
+            "input_tokens": int(meta.get("promptTokenCount") or 0) + int(meta.get("toolUsePromptTokenCount") or 0),
+            "output_tokens": int(meta.get("candidatesTokenCount") or 0) + thoughts,
+            "reasoning_tokens": thoughts, "latency_ms": round(seconds * 1000, 3)}
 
 
 class _Cache:
@@ -117,20 +130,23 @@ class Web:
         key = "grounded:" + query.lower()
         cached = self.cache.get(key, NEWS_CACHE)
         if cached is not None:
-            return cached
+            return cached  # cached copy has no usage: no new tokens were spent
         today = datetime.now(timezone(timedelta(hours=5, minutes=30))).strftime("%Y-%m-%d")
         body = {"contents": [{"parts": [{"text": (
                     f"Today is {today} (India). Using Google Search, answer this question with current facts. "
                     f"Be concise (under 200 words), give dates and numbers, and do not guess.\n\nQuestion: {query}")}]}],
                 "tools": [{"google_search": {}}]}
+        started = time.monotonic()
         response = httpx.post(
             f"https://generativelanguage.googleapis.com/v1beta/models/{self.gemini_model}:generateContent",
             json=body, headers={"x-goog-api-key": self.gemini_key}, timeout=max(self.timeout, 30.0))
         response.raise_for_status()
-        candidate = (response.json().get("candidates") or [{}])[0]
+        payload = response.json()
+        usage = gemini_usage(payload, self.gemini_model, time.monotonic() - started)
+        candidate = (payload.get("candidates") or [{}])[0]
         text = "".join(p.get("text", "") for p in (candidate.get("content") or {}).get("parts") or []).strip()
-        if not text:
-            return None
+        if not text:  # no answer, but the tokens were billed: hand them back for the usage log
+            return Section("", [], usage=usage) if usage else None
         chunks = (candidate.get("groundingMetadata") or {}).get("groundingChunks") or []
         lines, sources = [text], []
         for i, chunk in enumerate((c.get("web") or {} for c in chunks[:8]), 1):
@@ -143,7 +159,7 @@ class Web:
         section = Section(f"Live web answer (Gemini + Google Search, query: \"{query}\"; cite as [G1], [G2] ...)",
                           lines, sources, answer=text)
         self.cache.put(key, section)
-        return section
+        return replace(section, usage=usage)
 
     # ------------------------------------------------------------------ news
 

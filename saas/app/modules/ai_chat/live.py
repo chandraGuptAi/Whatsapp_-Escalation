@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import re
+import unicodedata
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -44,7 +45,7 @@ DATA = re.compile(
     r"\b(escalat\w*|group|groups|grp|awb|awbs|ndr|rto|seller\w*|message\w*|msg\w*|complain\w*|pending|"
     r"report|hamare|hamari|humare|humari|apne|apni|our)\b", re.I)
 EXPLICIT_WEB = re.compile(r"\b(google|internet|web|online|news|khabar\w*|khabre\w*)\b", re.I)
-TOMORROW = re.compile(r"\b(kal|tomorrow)\b", re.I)
+TOMORROW = re.compile(r"\b(kal|kl|kall|tomorrow|tmrw|tomorow)\b", re.I)
 DAY_AFTER = re.compile(r"\b(parso|parson|day after tomorrow)\b", re.I)
 HINGLISH = re.compile(r"\b(kya|kaisa|kaisi|hai|hoga|hogi|me|mein|ka|ki|ke|aaj|kal|batao|mausam|baarish|barish)\b",
                       re.I)
@@ -60,6 +61,7 @@ the me mein mai main ka ki ke ko se par pe aur ya bhi batao bata bataye bataiye 
 mausam mausum mosam baarish barish barsat tapman garmi sardi thand thandi aandhi andhi toofan tufan kohra
 dhund barf hawa dhoop lu wala wali wale raha rahi rahe ho hua hui sakti sakta skti skta chalegi chalega
 hogaa abhi-tak tak din raat subah shaam rahega rahegi rahenge chal chalo dekho jaankari
+aj ajj aaj aajj aaja kl kall kaal parsoo parsu abi abhee kia kya kyaa h hy hain hei mausm mosum wether whether
 """.split()) | {"?"}
 WMO = {0: "Clear sky", 1: "Mainly clear", 2: "Partly cloudy", 3: "Overcast", 45: "Fog", 48: "Freezing fog",
        51: "Light drizzle", 53: "Drizzle", 55: "Heavy drizzle", 56: "Freezing drizzle", 57: "Freezing drizzle",
@@ -142,7 +144,11 @@ class Client:
         places = [p for p in data.get("results") or [] if str(p.get("feature_code", "")).startswith("PPL")]
         if not places:
             return None
-        return next((p for p in places if p.get("country_code") == "IN"), places[0])  # prefer India
+        # The geocoder also matches name prefixes ("ajj" -> "Ajjai"): a place named exactly like the word wins,
+        # then India.
+        exact = [p for p in places if same_name(p.get("name", ""), name)]
+        pool = exact or places
+        return next((p for p in pool if p.get("country_code") == "IN"), pool[0])
 
     def forecast(self, lat: float, lon: float) -> dict:
         return self._get("https://api.open-meteo.com/v1/forecast", {
@@ -167,6 +173,13 @@ def needs_ai(question: str) -> bool:
     return bool(ESCALATION.search(question)) or needs_data(question)
 
 
+def same_name(place: str, word: str) -> bool:
+    """'Ajjāi' vs 'ajj': names compared without accents and case."""
+    def plain(text: str) -> str:
+        return "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c)).lower().strip()
+    return plain(place) == plain(word)
+
+
 def place_candidates(question: str) -> list[str]:
     """Words left after removing question and weather words, longest phrases first ("new delhi", "delhi")."""
     words = [w for w in re.findall(r"[a-zA-Z][a-zA-Z.\-]*", question)
@@ -184,9 +197,11 @@ def place_candidates(question: str) -> list[str]:
 def fetch_weather(question: str, client: Client, default_place: str = "") -> Weather | None:
     place = None
     for candidate in place_candidates(question)[:MAX_GEOCODE]:
-        place = client.geocode(candidate)
-        if place:
+        found = client.geocode(candidate)
+        if found and same_name(found.get("name", ""), candidate):
+            place = found  # exact name: take it
             break
+        place = place or found  # only a prefix match ("ajj" -> "Ajjai"): keep looking for an exact one
     if place is None and default_place:
         place = client.geocode(default_place)
     if place is None:
@@ -230,7 +245,6 @@ def render_answer(question: str, w: Weather) -> str:
     lines += ["", "| Date | Weather | Min °C | Max °C | Rain chance | Rain |", "|---|---|---|---|---|---|"]
     lines += [f"| {d['date']} | {_desc(d['code'])} | {d['min']} | {d['max']} | {d['rain_chance']}% | {d['rain_mm']} mm |"
               for d in w.daily]
-    lines += ["", "_Live data: Open-Meteo [W1]_"]
     return "\n".join(lines)
 
 
@@ -241,6 +255,7 @@ def render_answer(question: str, w: Weather) -> str:
 class Live:
     weather: Weather | None = None
     sections: list[Section] = field(default_factory=list)
+    usage: list[dict] = field(default_factory=list)  # paid AI calls made while gathering (Gemini search)
 
     def __bool__(self) -> bool:
         return self.weather is not None or bool(self.sections)
@@ -248,6 +263,16 @@ class Live:
     def prompt(self) -> str:
         parts = [self.weather.prompt_section()] if self.weather else []
         return "\n\n".join(parts + [s.text() for s in self.sections])
+
+    def clean(self, reply: str) -> str:
+        """The reply without live citations ([W1], [N2], [G1], [T1]) or links to the live items: web and
+        weather sources are not shown to the user."""
+        for source in (x for s in self.sections for x in s.sources):
+            url = source.get("url")
+            if url:
+                reply = re.sub(r"\[([^\]]+)\]\(" + re.escape(url) + r"\)", r"\1", reply)
+        reply = re.sub(r"[ \t]*\[[WNGT]\d+\](?:(?:,[ \t]*)?\[[WNGT]\d+\])*", "", reply)
+        return re.sub(r"[ \t]+([.,;:!?])", r"\1", reply).strip()
 
     def sources(self, reply: str) -> list[dict]:
         """Live sources the reply cites; all of them when it cites none (they were its basis)."""
@@ -281,6 +306,7 @@ def gather(question: str, wanted: set[str], weather_client: Client | None, web: 
     jobs = {}
     if "weather" in wanted and weather_client is not None:
         jobs["weather"] = lambda: fetch_weather(question, weather_client, default_place)
+    spent: list[dict] = []
     if web is not None:
         legacy = {}
         if "news" in wanted:
@@ -297,7 +323,9 @@ def gather(question: str, wanted: set[str], weather_client: Client | None, web: 
                 """Gemini + Google Search first; NewsAPI / SerpApi / Google News when it fails or is empty."""
                 try:
                     section = web.grounded(question)
-                    if section is not None:
+                    if section is not None and getattr(section, "usage", None):
+                        spent.append(section.usage)
+                    if section is not None and (section.answer or section.lines):
                         return [section]
                 except Exception as exc:
                     logger.warning("Gemini grounding failed: %s: %s", type(exc).__name__, str(exc)[:200])
@@ -333,4 +361,5 @@ def gather(question: str, wanted: set[str], weather_client: Client | None, web: 
             live.sections.extend(value)
         else:
             live.sections.append(value)
+    live.usage = spent
     return live

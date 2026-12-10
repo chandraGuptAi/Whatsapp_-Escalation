@@ -4,7 +4,9 @@ Same answer as /v1: sensitive-data scan -> context from the database (exact coun
 matches, latest messages, saved reports) -> masked text -> one DeepSeek call -> real values restored,
 cited sources attached. The call runs on the runtime's worker pool, so the HTTP request returns at
 once and the page polls the answer (AI answers can outlast gateway and browser timeouts).
-Tokens and cost go to usage_log (scope 'ai_chat'), the table behind the Usage & Costs page.
+Tokens and cost go to usage_log (scope 'ai_chat'), the table behind the Usage & Costs page: one row per
+AI call, with its own model, so DeepSeek and Gemini (Google Search) usage can be totalled separately.
+The message keeps the sum and, in meta.usage_by_model, the split per model.
 """
 from __future__ import annotations
 
@@ -358,8 +360,42 @@ def _usage(r, usage: dict) -> dict:
             "cost_usd": usd, "cost_inr": usd * r.settings.usd_inr}
 
 
+def log_live_usage(r, conversation_id: int, title: str, data: live.Live) -> list[dict]:
+    """Write the Gemini search calls made while gathering live data to usage_log; returns them priced."""
+    out = []
+    for u in data.usage:
+        try:
+            s = r.settings
+            usd = (u.get("input_tokens", 0) / 1e6 * s.chat_gemini_price_input
+                   + u.get("output_tokens", 0) / 1e6 * s.chat_gemini_price_output)
+            row = {"model": u.get("model") or s.gemini_model, "input_tokens": int(u.get("input_tokens") or 0),
+                   "output_tokens": int(u.get("output_tokens") or 0), "cost_usd": usd, "cost_inr": usd * s.usd_inr}
+            r.reports.usage(dict(row, scope="ai_chat", group_id=f"chat:{conversation_id}", group_name=title[:120],
+                                 reasoning_tokens=u.get("reasoning_tokens"), latency_ms=u.get("latency_ms"),
+                                 retry_count=0))
+            out.append(row)
+        except Exception as exc:  # billing log is extra: never fail the answer because of it
+            logger.warning("Gemini usage log failed: %s", type(exc).__name__)
+    return out
+
+
+def _merged(parts: list[dict], model: str) -> dict:
+    """One message's usage: the sum of its AI calls; model names joined with '+' when more than one."""
+    if not parts:
+        return {"model": model}
+    models = list(dict.fromkeys(p["model"] for p in parts))
+    return {"model": "+".join(models),
+            **{k: sum(p.get(k) or 0 for p in parts) for k in ("input_tokens", "output_tokens", "cost_usd", "cost_inr")}}
+
+
+def _complete(r, message_id: int, reply: str, sources: list, meta: dict, parts: list[dict], model: str) -> None:
+    if parts:
+        meta["usage_by_model"] = parts
+    r.chat.complete(message_id, reply, sources, meta, _merged(parts, model))
+
+
 def answer_live(r, conversation_id: int, title: str, question_id: int, message_id: int, question: str,
-                data: live.Live, exports: list, now: datetime) -> None:
+                data: live.Live, exports: list, now: datetime, spent: list[dict] | None = None) -> None:
     """A question about the outside world (news, search, trends, weather): one small AI call over the
     live data only, without loading the WhatsApp escalation data."""
     history = r.chat.history(conversation_id, question_id, LIVE_HISTORY_TURNS)
@@ -380,7 +416,7 @@ def answer_live(r, conversation_id: int, title: str, question_id: int, message_i
     meta = {"message_count": 0, "evidence_count": 0, "group_count": 0, "group_names": [],
             "masked_values": masker.count, "prompt_version": PROMPT_VERSIONS["answer"], "answered_by": "ai-live",
             "exports": exports}
-    r.chat.complete(message_id, reply, data.sources(reply), meta, _usage(r, usage))
+    _complete(r, message_id, data.clean(reply), [], meta, [_usage(r, usage), *(spent or [])], r.settings.model)
 
 
 def answer(r, conversation_id: int, title: str, question_id: int, message_id: int, question: str, scope: dict,
@@ -389,22 +425,22 @@ def answer(r, conversation_id: int, title: str, question_id: int, message_id: in
     try:
         now = datetime.now(timezone.utc)
         data = live_data(r, question, mode)
+        spent = log_live_usage(r, conversation_id, title, data)  # Gemini search tokens, logged on their own
         if data and not live.needs_data(question):
             if data.weather is not None and not data.sections and not live.needs_ai(question):
                 # weather only: answered from a template, no AI call, no tokens
                 meta = {"message_count": 0, "evidence_count": 0, "group_count": 0, "group_names": [],
                         "answered_by": "open-meteo", "exports": exports}
-                r.chat.complete(message_id, live.render_answer(question, data.weather), [data.weather.source()],
-                                meta, {"model": "open-meteo"})
+                _complete(r, message_id, live.render_answer(question, data.weather), [], meta, spent, "open-meteo")
                 return
             if data.weather is None and len(data.sections) == 1 and data.sections[0].answer:
                 # Gemini already answered from Google Search: show it as is, no second (slow) AI call
                 meta = {"message_count": 0, "evidence_count": 0, "group_count": 0, "group_names": [],
                         "answered_by": "gemini-search", "exports": exports}
-                r.chat.complete(message_id, data.sections[0].answer, data.sources(""), meta,
-                                {"model": r.settings.gemini_model})
+                _complete(r, message_id, data.clean(data.sections[0].answer), [], meta, spent,
+                          r.settings.gemini_model)
                 return
-            answer_live(r, conversation_id, title, question_id, message_id, question, data, exports, now)
+            answer_live(r, conversation_id, title, question_id, message_id, question, data, exports, now, spent)
             return
         day = direct.day_count_question(question, now) if mode == "answer" else None
         if day is not None:  # answered from the database: no AI call, no tokens
@@ -415,7 +451,7 @@ def answer(r, conversation_id: int, title: str, question_id: int, message_id: in
             meta = {"message_count": counted.messages, "evidence_count": 0, "group_count": counted.scope_groups,
                     "group_names": [name for name, _ in counted.top], "window_label": f"{day:%d %b %Y}",
                     "answered_by": "database", "exports": exports}
-            r.chat.complete(message_id, reply, [source], meta, {"model": "database"})
+            _complete(r, message_id, reply, [source], meta, spent, "database")
             return
         context = build_context(r, question, scope, mode=mode)
         history = r.chat.history(conversation_id, question_id, HISTORY_TURNS)
@@ -430,8 +466,8 @@ def answer(r, conversation_id: int, title: str, question_id: int, message_id: in
                                r.settings.chat_report_max_tokens if report else r.settings.chat_max_tokens)
         reply = masker.restore(raw).strip()
         sources = retrieval.cited_sources(reply, context)
-        if data:
-            sources[:0] = data.sources(reply)
+        if data:  # live (weather / web) sources are not shown: only WhatsApp messages, reports and the DB
+            reply = data.clean(reply)
         if report:  # the data tables come from the database, not from the AI
             reply += "\n\n" + direct.report_tables(context)
         meta = {"message_count": context.message_count, "evidence_count": len(context.evidence),
@@ -440,7 +476,7 @@ def answer(r, conversation_id: int, title: str, question_id: int, message_id: in
                 "window_end": int(context.window_end.timestamp()), "masked_values": masker.count,
                 "prompt_version": PROMPT_VERSIONS[mode], "answered_by": "ai", "budget": context.budget.kind,
                 "exports": exports}
-        r.chat.complete(message_id, reply, sources, meta, _usage(r, usage))
+        _complete(r, message_id, reply, sources, meta, [_usage(r, usage), *spent], r.settings.model)
     except EscalationError as exc:
         r.chat.fail(message_id, exc.message)
     except Exception as exc:  # never leave the answer spinning

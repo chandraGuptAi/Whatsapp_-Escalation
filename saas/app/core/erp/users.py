@@ -77,11 +77,42 @@ class Registry:
             table = self._table(conn)
             return [row[0] for row in conn.execute(f"SELECT user_id FROM {table}").fetchall()]
 
+    def entries(self):
+        """(user_id, created_at) for every registered user, oldest first."""
+        with self._connection() as conn:
+            table = self._table(conn)
+            return [(row[0], int(row[1])) for row in
+                    conn.execute(f"SELECT user_id, created_at FROM {table} ORDER BY created_at, user_id").fetchall()]
+
     def remove(self, user_id):
         with self._connection() as conn:
             table = self._table(conn)
             placeholder = "%s" if self.settings.database_url else "?"
             conn.execute(f"DELETE FROM {table} WHERE user_id={placeholder}", (user_id,))
+
+
+def linked_device(settings):
+    """The WhatsApp account paired with this user's session, or None if no QR scan was completed.
+
+    Read-only: the live worker keeps writing to the session file, so it is opened with mode=ro."""
+    path = Path(settings.whatsapp_session_path)
+    if not path.exists():
+        return None
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
+        try:
+            row = conn.execute("SELECT jid, push_name, business_name, platform FROM whatsmeow_device "
+                               "WHERE jid IS NOT NULL AND jid <> '' LIMIT 1").fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return None
+    if not row:
+        return None
+    jid, push_name, business_name, platform = row
+    number = str(jid).split("@", 1)[0].split(":", 1)[0].split(".", 1)[0]
+    return dict(number=number or None, name=push_name or None, businessName=business_name or None,
+                platform=platform or None)
 
 
 def remove_session(settings):

@@ -96,7 +96,9 @@ def test_chat_answers_in_background_with_masking_sources_and_billing(client):
     assert [s["ref"] for s in answer["sources"]] == ["1", "DB"]
     assert answer["sources"][0]["groupName"] == "Test group" and answer["sources"][0]["senderName"] == "Seller"
     assert answer["usage"] == {"model": "fake-model", "inputTokens": 1000, "outputTokens": 200,
-                               "costUsd": 0.000609, "costInr": 0.000609 * 94}
+                               "costUsd": 0.000609, "costInr": 0.000609 * 94,
+                               "byModel": [{"model": "fake-model", "inputTokens": 1000, "outputTokens": 200,
+                                            "costUsd": 0.000609, "costInr": 0.000609 * 94}]}
     assert answer["basis"]["messageCount"] == 2
 
     system, user_text, meta = sent[0]

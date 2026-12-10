@@ -46,7 +46,7 @@ def test_fetch_uses_default_place_and_asked_day():
     w = live.fetch_weather("kal mausam kaisa rahega", fake, "New Delhi")
     assert w.place.startswith("New Delhi") and w.day_index == 1
     text = live.render_answer("kal mausam kaisa rahega", w)
-    assert "**Kal:** Overcast" in text and "[W1]" in text
+    assert "**Kal:** Overcast" in text and "[W1]" not in text and "Open-Meteo" not in text
 
 
 def test_weather_only_question_needs_no_ai_call(client, monkeypatch):
@@ -60,7 +60,7 @@ def test_weather_only_question_needs_no_ai_call(client, monkeypatch):
     answer = wait(client, asked["answer"]["id"])
     assert answer["status"] == "complete" and not sent
     assert "Mumbai, Maharashtra" in answer["content"] and "Baarish ki achhi sambhavna hai" in answer["content"]
-    assert answer["sources"][0]["ref"] == "W1"
+    assert answer["sources"] == [] and "Live data" not in answer["content"]  # live sources are not shown
 
 
 def test_weather_with_escalation_question_goes_to_ai_with_weather(client, monkeypatch):
@@ -75,7 +75,7 @@ def test_weather_with_escalation_question_goes_to_ai_with_weather(client, monkey
     answer = wait(client, asked["answer"]["id"])
     assert answer["status"] == "complete" and len(sent) == 1
     assert "## Live weather (Open-Meteo" in sent[0][1] and "Mumbai, Maharashtra" in sent[0][1]
-    assert any(s["ref"] == "W1" for s in answer["sources"])
+    assert not any(s["ref"] == "W1" for s in answer["sources"])
 
 
 def test_weather_failure_falls_back_to_normal_answer(client, monkeypatch):
@@ -165,7 +165,8 @@ def test_news_question_is_answered_from_live_data_without_whatsapp_context(clien
     answer = wait(client, asked["answer"]["id"])
     assert answer["status"] == "complete" and fake.calls == [("news", "Delhivery ke baare me latest news batao")]
     assert "Live news" in sent[0] and "Database statistics" not in sent[0]   # no WhatsApp data sent
-    assert [s["ref"] for s in answer["sources"]] == ["N1"]
+    assert answer["sources"] == []  # live sources are not shown, nor their refs and links
+    assert answer["content"] == "Delhivery ne arbitration jeeta: Delhivery wins arbitration"
 
 
 def test_escalation_question_does_not_search_the_web(client, monkeypatch):
@@ -221,3 +222,76 @@ def test_gemini_failure_falls_back_to_legacy_sources(monkeypatch):
 
     data = live.gather("aaj ki top news batao", {"news"}, None, Fallback())
     assert [s["ref"] for s in data.sources("")] == ["N1", "N2"]
+
+
+def test_gemini_tokens_are_reported_once_and_not_again_from_cache(monkeypatch):
+    from app.modules.ai_chat import web as web_module
+    calls = []
+
+    def post(url, json=None, headers=None, timeout=None):
+        calls.append(url)
+        return _Resp({"candidates": [{"content": {"parts": [{"text": "Delhivery crossed 1,000 trucks."}]}}],
+                      "usageMetadata": {"promptTokenCount": 40, "toolUsePromptTokenCount": 10,
+                                        "candidatesTokenCount": 30, "thoughtsTokenCount": 5},
+                      "modelVersion": "gemini-x-001"})
+
+    monkeypatch.setattr(web_module.httpx, "post", post)
+    w = live.Web(gemini_key="k", gemini_model="gemini-x")
+    first = live.gather("latest news about Delhivery", {"news"}, None, w)
+    assert len(first.usage) == 1
+    u = first.usage[0]
+    assert (u["model"], u["input_tokens"], u["output_tokens"], u["reasoning_tokens"]) == ("gemini-x-001", 50, 35, 5)
+    again = live.gather("latest news about Delhivery", {"news"}, None, w)
+    assert len(calls) == 1 and again.usage == [] and again.sections[0].answer
+
+
+def test_gemini_empty_answer_still_reports_tokens_and_falls_back(monkeypatch):
+    from app.modules.ai_chat import web as web_module
+    monkeypatch.setattr(web_module.httpx, "post", lambda *a, **k: _Resp(
+        {"candidates": [{"content": {"parts": []}}], "usageMetadata": {"promptTokenCount": 7}}))
+
+    w = FakeWeb()
+    w.gemini_key, w.gemini_model = "k", "gemini-x"  # real grounded(), fake legacy news
+    data = live.gather("latest Delhivery news", {"news"}, None, w)
+    assert [s["ref"] for s in data.sources("")] == ["N1", "N2"] and data.usage[0]["input_tokens"] == 7
+
+
+def test_gemini_and_deepseek_usage_are_logged_as_separate_rows():
+    from types import SimpleNamespace
+    from app.modules.ai_chat import erp_service
+    rows, done = [], {}
+    settings = SimpleNamespace(chat_gemini_price_input=0.25, chat_gemini_price_output=1.5, gemini_model="gemini-x",
+                               usd_inr=90.0, model="deepseek-v4-pro")
+    r = SimpleNamespace(settings=settings, reports=SimpleNamespace(usage=rows.append),
+                        chat=SimpleNamespace(complete=lambda mid, reply, src, meta, usage: done.update(meta=meta, usage=usage)))
+    data = live.Live(usage=[{"model": "gemini-x", "input_tokens": 1_000_000, "output_tokens": 1_000_000}])
+    spent = erp_service.log_live_usage(r, 7, "chat", data)
+    assert rows[0]["scope"] == "ai_chat" and rows[0]["model"] == "gemini-x" and rows[0]["cost_usd"] == 1.75
+    deepseek = {"model": "deepseek-v4-pro", "input_tokens": 100, "output_tokens": 50, "cost_usd": 0.01, "cost_inr": 0.9}
+    erp_service._complete(r, 1, "ok", [], {}, [deepseek, *spent], settings.model)
+    assert done["usage"]["model"] == "deepseek-v4-pro+gemini-x" and done["usage"]["input_tokens"] == 1_000_100
+    assert [u["model"] for u in done["meta"]["usage_by_model"]] == ["deepseek-v4-pro", "gemini-x"]
+
+
+def test_typo_of_aaj_is_not_taken_as_a_place_and_exact_names_win(monkeypatch):
+    """'ajj dehradun me kya weather hai' gave Ajjāi, Odisha (the geocoder matches name prefixes)."""
+    assert live.place_candidates("ajj dehradun me kya weather hai") == ["dehradun"]
+    geo = {"ajj": [{"name": "Ajjāi", "admin1": "Odisha", "country_code": "IN", "feature_code": "PPL",
+                    "latitude": 21.0, "longitude": 86.0}],
+           "dehradun": [{"name": "Dehradun Cantonment", "country_code": "IN", "feature_code": "PPL",
+                         "latitude": 1.0, "longitude": 1.0},
+                        {"name": "Dehradun", "admin1": "Uttarakhand", "country_code": "IN", "feature_code": "PPLA",
+                         "latitude": 30.3, "longitude": 78.0}]}
+    c = live.Client()
+    monkeypatch.setattr(c, "_get", lambda url, params: {"results": geo.get(params["name"].lower(), [])})
+    assert c.geocode("dehradun")["name"] == "Dehradun"
+    monkeypatch.setattr(c, "forecast", lambda lat, lon: {"current": {}, "daily": {}})
+    monkeypatch.setattr(live, "place_candidates", lambda q: ["ajj", "dehradun"])  # even if a typo slips through
+    assert live.fetch_weather("ajj dehradun weather", c).place == "Dehradun, Uttarakhand"
+
+
+def test_live_citations_and_links_are_removed_from_the_reply():
+    data = live.Live(sections=[FakeWeb().news("x", set())])
+    reply = ("Delhivery won [N1][N2]. See [Delhivery wins arbitration](https://example.com/a) [N1], "
+             "rain today [W1]. Group said so [3].")
+    assert data.clean(reply) == "Delhivery won. See Delhivery wins arbitration, rain today. Group said so [3]."

@@ -142,6 +142,13 @@ class Chats:
                            "WHERE scope='ai_chat' AND ts>=?", (since,))[0]
         return int(row["n"] or 0)
 
+    def usage_by_model(self, since: int = 0) -> list[dict]:
+        return self.db.read(
+            """SELECT model, COUNT(*) AS calls, COALESCE(SUM(input_tokens),0) AS input_tokens,
+                      COALESCE(SUM(output_tokens),0) AS output_tokens, COALESCE(SUM(cost_usd),0) AS cost_usd,
+                      COALESCE(SUM(cost_inr),0) AS cost_inr FROM usage_log WHERE scope='ai_chat' AND ts>=?
+                GROUP BY model ORDER BY model""", (since,))
+
     def usage(self, since: int = 0) -> dict:
         return self.db.read(
             """SELECT COUNT(*) AS calls, COALESCE(SUM(input_tokens),0) AS input_tokens,

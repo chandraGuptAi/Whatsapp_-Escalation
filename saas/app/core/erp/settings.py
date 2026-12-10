@@ -22,6 +22,9 @@ class Settings:
     db_schema: str = "escalation_analyst"
     events_scope: str = ""
     legacy_owner_id: str = field(default_factory=lambda: env("ESCALATION_LEGACY_OWNER_ID"))
+    # ERP user IDs allowed to call the admin endpoints (comma-separated). Empty = nobody.
+    admin_user_ids: frozenset = field(default_factory=lambda: frozenset(
+        part.strip() for part in env("ESCALATION_ADMIN_USER_IDS").split(",") if part.strip()))
     identity_mode: str = field(default_factory=lambda: env("ESCALATION_IDENTITY_MODE", "header"))
     # Every private user workspace belongs to this deployment tenant.
     events_redis_url: str = field(default_factory=lambda: env("ESCALATION_EVENTS_REDIS_URL", env("REDIS_URL", config_value('redis_url'))), repr=False)
@@ -139,6 +142,10 @@ class Settings:
     # Gemini + Google Search grounding is tried first for news / search / trends questions (needs GEMINI_API_KEY);
     # NewsAPI / SerpApi / Google News are the fallback.
     chat_gemini_search: bool = field(default_factory=lambda: env("ESCALATION_CHAT_GEMINI_SEARCH", "true").lower() == "true")
+    # Gemini search price per 1M tokens (USD) for the usage log; defaults = gemini-3.1-flash-lite list price.
+    # Thinking tokens are billed as output. The Google Search grounding fee itself is not included.
+    chat_gemini_price_input: float = field(default_factory=lambda: float(env("ESCALATION_CHAT_GEMINI_PRICE_INPUT", "0.25")))
+    chat_gemini_price_output: float = field(default_factory=lambda: float(env("ESCALATION_CHAT_GEMINI_PRICE_OUTPUT", "1.50")))
     # Questions answered from live data only (no WhatsApp context): a small, quick AI call.
     chat_live_reasoning: str = field(default_factory=lambda: env("ESCALATION_CHAT_LIVE_REASONING", "low"))
     chat_live_max_tokens: int = field(default_factory=lambda: int(env("ESCALATION_CHAT_LIVE_MAX_TOKENS", "8000")))

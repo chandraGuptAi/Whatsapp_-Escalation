@@ -90,7 +90,10 @@ def public_message(m: dict) -> dict:
         # Usage stays in the API and in usage_log (Usage & Costs page); the chat page does not show it.
         row["usage"] = dict(model=m.get("model"), inputTokens=_num(m.get("input_tokens") or 0),
                             outputTokens=_num(m.get("output_tokens") or 0), costUsd=_num(m.get("cost_usd") or 0),
-                            costInr=_num(m.get("cost_inr") or 0))
+                            costInr=_num(m.get("cost_inr") or 0),
+                            byModel=[dict(model=u.get("model"), inputTokens=u.get("input_tokens", 0),
+                                          outputTokens=u.get("output_tokens", 0), costUsd=u.get("cost_usd", 0),
+                                          costInr=u.get("cost_inr", 0)) for u in meta.get("usage_by_model") or []])
         row["basis"] = dict(messageCount=meta.get("message_count"), evidenceCount=meta.get("evidence_count"),
                             groupCount=meta.get("group_count"), windowLabel=meta.get("window_label"))
     return row
@@ -193,11 +196,15 @@ def download(message_id: int, format: Literal["xlsx", "pdf", "docx"] = Query(def
 @router.get("/usage")
 def usage(r=Depends(runtime)) -> dict:
     """AI chat tokens and cost; every call is also listed on the Usage & Costs page (scope ai_chat)."""
-    def totals(since: int) -> dict:
-        row = r.chat.usage(since)
+    def pack(row: dict) -> dict:
         return {"calls": _num(row["calls"]), "inputTokens": _num(row["input_tokens"]),
                 "outputTokens": _num(row["output_tokens"]), "costUsd": _num(row["cost_usd"]),
                 "costInr": _num(row["cost_inr"])}
+
+    def totals(since: int) -> dict:
+        # byModel: DeepSeek (answers) and Gemini (Google Search) separately
+        return {**pack(r.chat.usage(since)),
+                "byModel": [{"model": row["model"], **pack(row)} for row in r.chat.usage_by_model(since)]}
 
     return dict(rate=r.settings.usd_inr, today=totals(midnight(day(time.time()))),
                 month=totals(erp_service._month_start()), total=totals(0),

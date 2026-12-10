@@ -13,6 +13,7 @@ from app.core.erp.runtimes import Runtimes
 from app.core.errors import EscalationError
 from app.modules.groups import erp_api as groups, erp_clusters as clusters
 from app.core.erp import workspace
+from app.core.erp import admin
 from app.modules.master_report import erp_api as reports
 from app.modules.logistics import erp_api as logistics
 from app.modules.groups import erp_ingest as internal
@@ -75,6 +76,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         groups.router,
         clusters.router,
         workspace.router,
+        admin.router,
         reports.router,
         logistics.router,
         internal.router,

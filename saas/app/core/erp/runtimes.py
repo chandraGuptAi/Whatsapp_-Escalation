@@ -28,6 +28,12 @@ class Runtimes:
                 self._runtimes[user_id] = runtime
             return self._runtimes[user_id]
 
+    def loaded_status(self, user_id):
+        """WhatsApp status of a runtime that is already running, without starting one."""
+        with self._lock:
+            runtime = self._runtimes.get(user_id)
+        return runtime.whatsapp.status() if runtime else None
+
     def start(self):
         if self.settings.whatsapp_autostart:
             for user_id in self.registry.users():

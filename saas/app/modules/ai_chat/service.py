@@ -28,7 +28,7 @@ from . import direct, retrieval, sensitive
 from .schemas import ConversationCreate, ConversationUpdate, Scope, SendMessage, UsageQuery
 
 KEY = "ai_chat"
-PROMPT_VERSIONS = {"answer": "chat-v3", "report": "chat-report-v3"}   # bump when a prompt file changes
+PROMPT_VERSIONS = {"answer": "chat-v4", "report": "chat-report-v3"}   # bump when a prompt file changes
 PURPOSES = {"answer": "ai_chat_answer", "report": "ai_chat_report"}
 HISTORY_TURNS = 20
 DEFAULT_TITLE = "New chat"
