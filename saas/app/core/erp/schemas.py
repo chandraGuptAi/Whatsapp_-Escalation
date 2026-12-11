@@ -22,6 +22,10 @@ class Status(Input):
     status: Literal["active", "inactive"]
 
 
+class GroupMessage(Input):
+    text: str = Field(min_length=1, max_length=4000)
+
+
 class Assignment(Input):
     clusterId: str = Field(min_length=1, max_length=64)
     groupName: str | None = Field(default=None, max_length=120)

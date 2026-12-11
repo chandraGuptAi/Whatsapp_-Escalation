@@ -176,3 +176,18 @@ def test_same_awb_reply_is_not_verified_closure():
     assert result["records"][0]["status"] == "Delivered"
     assert result["records"][0]["resolutionSeconds"] is None
     assert result["summary"]["confirmedResponses"] == 0
+
+
+def test_send_message_to_active_group_only(client, monkeypatch):
+    from app.core.erp.whatsapp.client import WhatsAppClient
+    sent = []
+    monkeypatch.setattr(WhatsAppClient, "send", lambda self, recipient, text: sent.append((recipient, text)) or {"ok": True})
+    assert ingest(client).json()["inserted"] is True
+    assert client.post("/groups/test@g.us/send", json={"text": "hello team"}).json() == {"ok": True, "group": "Test group"}
+    assert sent == [("test@g.us", "hello team")]
+    assert client.post("/groups/missing@g.us/send", json={"text": "x"}).status_code == 404
+    assert client.post("/groups/test@g.us/send", json={"text": "  "}).status_code == 400
+    assert client.post("/groups/test@g.us/send", json={"text": "x"}, headers={"X-User-Id": ""}).status_code == 401
+    client.patch("/groups/test@g.us/status", json={"status": "inactive"})
+    assert client.post("/groups/test@g.us/send", json={"text": "x"}).status_code == 409
+    assert len(sent) == 1

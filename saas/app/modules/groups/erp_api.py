@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query
 from app.core.erp.dependencies import runtime, user
-from app.core.erp.schemas import Name, Status, Assignment, AnalysisInput
+from app.core.errors import EscalationError
+from app.core.erp.schemas import Name, Status, Assignment, AnalysisInput, GroupMessage
 from app.shared.ist import date_filter, resolve_window
 
 router = APIRouter(dependencies=[Depends(user)], tags=["Escalation groups"])
@@ -24,6 +25,16 @@ def ledger_status(r=Depends(runtime)) -> dict:
 @router.post("/groups/refresh-names")
 def refresh(r=Depends(runtime)) -> dict:
     return r.whatsapp.refresh_names()
+
+
+@router.post("/groups/{group_id}/send")
+def send(group_id: str, body: GroupMessage, r=Depends(runtime)) -> dict:
+    """Post a text message to a tracked, active group through the linked WhatsApp account."""
+    group = r.groups.get(group_id)  # 404 unless this group is already tracked
+    if not group["is_active"]:
+        raise EscalationError(409, "Group is inactive. Activate it before sending a message.")
+    r.whatsapp.send(group_id, body.text)
+    return {"ok": True, "group": group["group_name"]}
 
 
 @router.patch("/groups/{group_id}/status")
